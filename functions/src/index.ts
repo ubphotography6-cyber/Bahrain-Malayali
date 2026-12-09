@@ -1,0 +1,345 @@
+import * as admin from 'firebase-admin';
+import { v2 as cloudinary } from 'cloudinary';
+import { onDocumentCreated } from 'firebase-functions/v2/firestore';
+import { onSchedule } from 'firebase-functions/v2/scheduler';
+import { HttpsError, onCall } from 'firebase-functions/v2/https';
+
+admin.initializeApp();
+const db = admin.firestore();
+
+// Cloudinary Admin SDK configuration (API secret stays strictly server-side)
+cloudinary.config({
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET,
+});
+
+interface KeywordDoc {
+  phrase: string;
+  category: 'sexual_contact' | 'illegal_deals' | 'scams' | 'abuse';
+  severity: 'severe' | 'strike';
+  active: boolean;
+}
+
+const FALLBACK_KEYWORDS: KeywordDoc[] = [
+  { phrase: 'paid sex', category: 'sexual_contact', severity: 'severe', active: true },
+  { phrase: 'escort service', category: 'sexual_contact', severity: 'severe', active: true },
+  { phrase: 'call girl', category: 'sexual_contact', severity: 'severe', active: true },
+  { phrase: 'സെക്സ്', category: 'sexual_contact', severity: 'severe', active: true },
+  { phrase: 'കമ്പി', category: 'sexual_contact', severity: 'severe', active: true },
+  { phrase: 'ganja', category: 'illegal_deals', severity: 'severe', active: true },
+  { phrase: 'kanjav', category: 'illegal_deals', severity: 'severe', active: true },
+  { phrase: 'കഞ്ചാവ്', category: 'illegal_deals', severity: 'severe', active: true },
+  { phrase: 'മയക്കുമരുന്ന്', category: 'illegal_deals', severity: 'severe', active: true },
+  { phrase: 'fake visa', category: 'scams', severity: 'severe', active: true },
+];
+
+async function scanTextWithFirestoreKeywords(text: string) {
+  const snap = await db.collection('keywords').where('active', '==', true).get();
+  const list: KeywordDoc[] = snap.empty
+    ? FALLBACK_KEYWORDS
+    : snap.docs.map((d) => d.data() as KeywordDoc);
+
+  const normalized = text.toLowerCase();
+  const matched: string[] = [];
+  const categories = new Set<string>();
+  let severity: 'none' | 'strike' | 'severe' = 'none';
+
+  for (const kw of list) {
+    if (kw.phrase && normalized.includes(kw.phrase.toLowerCase())) {
+      matched.push(kw.phrase);
+      categories.add(kw.category);
+      if (kw.severity === 'severe') severity = 'severe';
+      else if (severity !== 'severe') severity = 'strike';
+    }
+  }
+
+  return {
+    flagged: matched.length > 0,
+    hasSexualContent: categories.has('sexual_contact'),
+    hasIllegalDeal: categories.has('illegal_deals'),
+    severity,
+    matched,
+  };
+}
+
+async function applyStrikeAndMaybeBan(uid: string, reason: string, severe: boolean) {
+  const userRef = db.collection('users').doc(uid);
+  const modSnap = await db.collection('settings').doc('moderation').get();
+  const banThreshold = Number(modSnap.data()?.banThreshold || 3);
+
+  let bannedNow = false;
+  await db.runTransaction(async (tx) => {
+    const uSnap = await tx.get(userRef);
+    if (!uSnap.exists) return;
+    const currentStrikes = Number(uSnap.data()?.strikes || 0);
+    const nextStrikes = currentStrikes + 1;
+    bannedNow = severe || nextStrikes >= banThreshold;
+    tx.update(userRef, {
+      strikes: nextStrikes,
+      isBanned: bannedNow,
+      banReason: bannedNow ? reason : '',
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  });
+
+  if (bannedNow) {
+    await admin.auth().revokeRefreshTokens(uid).catch(() => {});
+  }
+}
+
+// 1. Server-side Moderation Trigger: Posts
+export const moderatePostOnCreate = onDocumentCreated('posts/{postId}', async (event) => {
+  const snap = event.data;
+  if (!snap) return;
+  const data = snap.data();
+  const combined = `${data.title || ''} ${data.description || ''} ${data.jobTitle || ''} ${data.jobLocation || ''}`;
+  const result = await scanTextWithFirestoreKeywords(combined);
+
+  if (!result.flagged) return;
+
+  if (result.hasSexualContent || result.severity === 'severe') {
+    // Delete post immediately & destroy images if any
+    const images = (data.images || []) as { public_id?: string }[];
+    for (const img of images) {
+      if (img.public_id) {
+        await cloudinary.uploader.destroy(img.public_id).catch(() => {});
+      }
+    }
+    await snap.ref.delete();
+  } else {
+    await snap.ref.update({ status: 'removed' });
+  }
+
+  await db.collection('moderationLogs').add({
+    userId: data.authorId,
+    userNumericId: data.authorNumericId || '',
+    contentType: 'post',
+    contentPreview: combined.slice(0, 350),
+    matchedKeywords: result.matched,
+    severity: result.severity === 'severe' ? 'severe' : 'strike',
+    actionTaken: 'auto_removed_post',
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  await db.collection('users').doc(data.authorId).collection('notifications').add({
+    uid: data.authorId,
+    title: 'ഉള്ളടക്കം നീക്കം ചെയ്തു / Content Removed',
+    body: 'കമ്മ്യൂണിറ്റി നിയമങ്ങൾക്ക് വിരുദ്ധമായതിനാൽ നിങ്ങളുടെ പോസ്റ്റ് സ്വയം നീക്കം ചെയ്തു.',
+    read: false,
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  await applyStrikeAndMaybeBan(
+    data.authorId,
+    `Auto-moderation post: ${result.matched.join(', ')}`,
+    result.severity === 'severe'
+  );
+});
+
+// 2. Server-side Moderation Trigger: Comments
+export const moderateCommentOnCreate = onDocumentCreated(
+  'posts/{postId}/comments/{commentId}',
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const data = snap.data();
+    const result = await scanTextWithFirestoreKeywords(data.text || '');
+    if (!result.flagged) return;
+
+    await snap.ref.delete();
+    await db.collection('posts').doc(event.params.postId).update({
+      commentsCount: admin.firestore.FieldValue.increment(-1),
+    }).catch(() => {});
+
+    await db.collection('moderationLogs').add({
+      userId: data.authorId,
+      userNumericId: data.authorNumericId || '',
+      contentType: 'comment',
+      contentPreview: String(data.text || '').slice(0, 350),
+      matchedKeywords: result.matched,
+      severity: result.severity === 'severe' ? 'severe' : 'strike',
+      actionTaken: 'auto_removed_comment',
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    await db.collection('users').doc(data.authorId).collection('notifications').add({
+      uid: data.authorId,
+      title: 'കമന്റ് നീക്കം ചെയ്തു / Comment Removed',
+      body: 'കമ്മ്യൂണിറ്റി നിയമങ്ങൾക്ക് വിരുദ്ധമായതിനാൽ നിങ്ങളുടെ കമന്റ് നീക്കം ചെയ്തു.',
+      read: false,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    await applyStrikeAndMaybeBan(
+      data.authorId,
+      `Auto-moderation comment: ${result.matched.join(', ')}`,
+      result.severity === 'severe'
+    );
+  }
+);
+
+// 3. Server-side Moderation Trigger: Private Chat Messages (Flags ONLY violating messages for Admin)
+export const moderatePrivateMessageOnCreate = onDocumentCreated(
+  'chats/{chatId}/messages/{messageId}',
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const data = snap.data();
+    const result = await scanTextWithFirestoreKeywords(data.text || '');
+    if (!result.flagged) return;
+
+    await snap.ref.update({ isFlagged: true });
+    await db.collection('flaggedChats').add({
+      userId: data.senderId,
+      userName: data.senderName || 'Member',
+      chatType: 'private',
+      chatId: event.params.chatId,
+      messageId: event.params.messageId,
+      messageText: String(data.text || '').slice(0, 1500),
+      matchedKeywords: result.matched,
+      status: 'open',
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    await applyStrikeAndMaybeBan(
+      data.senderId,
+      `Flagged private chat: ${result.matched.join(', ')}`,
+      result.severity === 'severe'
+    );
+  }
+);
+
+// 4. Server-side Moderation Trigger: Group Chat Messages
+export const moderateGroupMessageOnCreate = onDocumentCreated(
+  'groupChat/main/messages/{messageId}',
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const data = snap.data();
+    const result = await scanTextWithFirestoreKeywords(data.text || '');
+    if (!result.flagged) return;
+
+    await snap.ref.update({ isFlagged: true });
+    await db.collection('flaggedChats').add({
+      userId: data.senderId,
+      userName: data.senderName || 'Member',
+      userNumericId: data.senderNumericId || '',
+      chatType: 'group',
+      chatId: 'main',
+      messageId: event.params.messageId,
+      messageText: String(data.text || '').slice(0, 1500),
+      matchedKeywords: result.matched,
+      status: 'open',
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    await applyStrikeAndMaybeBan(
+      data.senderId,
+      `Flagged group chat: ${result.matched.join(', ')}`,
+      result.severity === 'severe'
+    );
+  }
+);
+
+// 5. Daily Scheduled Cleanup: Delete posts > 30 days + subcollections + Cloudinary images
+async function runPostCleanup(): Promise<number> {
+  const cutoff = admin.firestore.Timestamp.fromMillis(
+    Date.now() - 30 * 24 * 60 * 60 * 1000
+  );
+  const oldPosts = await db
+    .collection('posts')
+    .where('createdAt', '<', cutoff)
+    .limit(200)
+    .get();
+
+  let deletedCount = 0;
+  for (const postDoc of oldPosts.docs) {
+    const data = postDoc.data();
+    const images = (data.images || []) as { public_id?: string }[];
+    for (const img of images) {
+      if (img.public_id) {
+        await cloudinary.uploader.destroy(img.public_id).catch(() => {});
+      }
+    }
+
+    const comments = await postDoc.ref.collection('comments').get();
+    const likes = await postDoc.ref.collection('likes').get();
+    const batch = db.batch();
+    comments.docs.forEach((c) => batch.delete(c.ref));
+    likes.docs.forEach((l) => batch.delete(l.ref));
+    batch.delete(postDoc.ref);
+    await batch.commit();
+    deletedCount++;
+  }
+  return deletedCount;
+}
+
+export const dailyCleanupOldPosts = onSchedule('every 24 hours', async () => {
+  await runPostCleanup();
+});
+
+// 6. Weekly Scheduled Cleanup: Clear ALL private & group chat messages every 7 days
+async function runChatCleanup(): Promise<void> {
+  // Delete group chat messages in batches
+  const groupMsgs = await db.collection('groupChat').doc('main').collection('messages').limit(500).get();
+  if (!groupMsgs.empty) {
+    const batch = db.batch();
+    groupMsgs.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  }
+
+  // Delete all private chat messages
+  const chatsSnap = await db.collection('chats').get();
+  for (const chatDoc of chatsSnap.docs) {
+    const msgs = await chatDoc.ref.collection('messages').limit(500).get();
+    if (!msgs.empty) {
+      const batch = db.batch();
+      msgs.docs.forEach((m) => batch.delete(m.ref));
+      batch.update(chatDoc.ref, { lastMessage: '', unreadCounts: {} });
+      await batch.commit();
+    }
+  }
+}
+
+export const weeklyCleanupChats = onSchedule('0 3 * * 0', async () => {
+  await runChatCleanup();
+});
+
+// 7. Admin Custom Claim + Manual Cleanup Callable Endpoints
+async function assertCallerIsAdmin(uid?: string, token?: Record<string, unknown>) {
+  if (!uid) throw new HttpsError('unauthenticated', 'Authentication required');
+  if (token?.admin === true) return;
+  const adminSnap = await db.collection('admins').doc(uid).get();
+  if (!adminSnap.exists) {
+    throw new HttpsError('permission-denied', 'Admin privileges required');
+  }
+}
+
+export const setAdminClaim = onCall(async (request) => {
+  await assertCallerIsAdmin(request.auth?.uid, request.auth?.token);
+  const { targetUid, isAdmin } = request.data as { targetUid: string; isAdmin: boolean };
+  await admin.auth().setCustomUserClaims(targetUid, { admin: Boolean(isAdmin) });
+  if (isAdmin) {
+    await db.collection('admins').doc(targetUid).set({
+      uid: targetUid,
+      grantedBy: request.auth?.uid,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  } else {
+    await db.collection('admins').doc(targetUid).delete();
+  }
+  return { success: true };
+});
+
+export const manualCleanupPosts = onCall(async (request) => {
+  await assertCallerIsAdmin(request.auth?.uid, request.auth?.token);
+  const deletedCount = await runPostCleanup();
+  return { deletedCount };
+});
+
+export const manualCleanupChats = onCall(async (request) => {
+  await assertCallerIsAdmin(request.auth?.uid, request.auth?.token);
+  await runChatCleanup();
+  return { cleared: true };
+});
