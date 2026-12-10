@@ -7,6 +7,7 @@ import {
   getCountFromServer,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -110,6 +111,9 @@ export const AdminPage: React.FC = () => {
   const [keywordsList, setKeywordsList] = useState<KeywordItem[]>([]);
   const [groupMessages, setGroupMessages] = useState<ChatMessage[]>([]);
   const [groupUserSearch, setGroupUserSearch] = useState('');
+  const [groupMsgSearch, setGroupMsgSearch] = useState('');
+  const [deletingGroupMsgId, setDeletingGroupMsgId] = useState<string | null>(null);
+  const [deletingUserMsgsUid, setDeletingUserMsgsUid] = useState<string | null>(null);
   const [muteModalUser, setMuteModalUser] = useState<UserProfile | null>(null);
   const [muteDurationChoice, setMuteDurationChoice] = useState<
     '1h' | '1d' | '2d' | '3d' | '4d' | '5d' | '6d' | '7d' | 'lifetime'
@@ -223,6 +227,23 @@ export const AdminPage: React.FC = () => {
 
     loadAll();
   }, [isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin || tab !== 'groupChat') return;
+    const q = query(
+      collection(db, 'groupChat', 'main', 'messages'),
+      orderBy('createdAt', 'desc'),
+      limit(200)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setGroupMessages(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) })));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'groupChat/main/messages')
+    );
+    return () => unsub();
+  }, [isAdmin, tab]);
 
   if (!isAdmin) {
     return (
@@ -405,9 +426,86 @@ export const AdminPage: React.FC = () => {
     setPosts((prev) => prev.filter((p) => p.id !== postId));
   };
 
+  const handleDeleteGroupMessage = async (msgId: string) => {
+    setDeletingGroupMsgId(msgId);
+    try {
+      await deleteDoc(doc(db, 'groupChat', 'main', 'messages', msgId));
+      setGroupMessages((prev) => prev.filter((x) => x.id !== msgId));
+      setStatusMsg(t('admin.messageDeleted'));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `groupChat/main/messages/${msgId}`);
+    } finally {
+      setDeletingGroupMsgId(null);
+    }
+  };
+
+  const handleDeleteAllGroupMessagesByUser = async (senderId: string, senderLabel: string) => {
+    if (!senderId) return;
+    setDeletingUserMsgsUid(senderId);
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'groupChat', 'main', 'messages'),
+          where('senderId', '==', senderId),
+          limit(250)
+        )
+      );
+      if (!snap.empty) {
+        const batch = writeBatch(db);
+        snap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
+      setGroupMessages((prev) => prev.filter((m) => m.senderId !== senderId));
+      setStatusMsg(
+        t('admin.userMessagesDeleted', {
+          count: snap.size,
+          name: senderLabel || senderId,
+        })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `groupChat/main/messages`);
+    } finally {
+      setDeletingUserMsgsUid(null);
+    }
+  };
+
+  const handleDeleteFlaggedChatMessage = async (fc: FlaggedChat) => {
+    try {
+      if (fc.chatType === 'group' && fc.messageId) {
+        await deleteDoc(doc(db, 'groupChat', 'main', 'messages', fc.messageId));
+        setGroupMessages((prev) => prev.filter((x) => x.id !== fc.messageId));
+      } else if (fc.chatType === 'private' && fc.chatId && fc.messageId) {
+        await deleteDoc(doc(db, 'chats', fc.chatId, 'messages', fc.messageId));
+      }
+      await updateDoc(doc(db, 'flaggedChats', fc.id), { status: 'reviewed' });
+      setFlaggedChats((prev) =>
+        prev.map((x) => (x.id === fc.id ? { ...x, status: 'reviewed' } : x))
+      );
+      setStatusMsg(t('admin.messageDeleted'));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `flaggedChats/${fc.id}`);
+    }
+  };
+
   const handleReportAction = async (report: ReportItem, action: 'dismiss' | 'delete_content' | 'warn' | 'ban') => {
-    if (action === 'delete_content' && report.targetType === 'post') {
-      await updateDoc(doc(db, 'posts', report.targetId), { status: 'removed', updatedAt: serverTimestamp() }).catch(() => {});
+    if (action === 'delete_content') {
+      if (report.targetType === 'post') {
+        await updateDoc(doc(db, 'posts', report.targetId), { status: 'removed', updatedAt: serverTimestamp() }).catch(() => {});
+      } else if (report.targetType === 'group_message' && report.targetId) {
+        await deleteDoc(doc(db, 'groupChat', 'main', 'messages', report.targetId)).catch(() => {});
+        setGroupMessages((prev) => prev.filter((x) => x.id !== report.targetId));
+        setStatusMsg(t('admin.messageDeleted'));
+      } else if (report.targetType === 'chat_message' && report.targetId) {
+        const sepIdx = report.targetId.lastIndexOf('_');
+        if (sepIdx > 0) {
+          const targetChatId = report.targetId.slice(0, sepIdx);
+          const targetMsgId = report.targetId.slice(sepIdx + 1);
+          if (targetChatId && targetMsgId) {
+            await deleteDoc(doc(db, 'chats', targetChatId, 'messages', targetMsgId)).catch(() => {});
+            setStatusMsg(t('admin.messageDeleted'));
+          }
+        }
+      }
     }
     if (action === 'warn' && report.targetOwnerId) {
       await addDoc(collection(db, 'users', report.targetOwnerId, 'notifications'), {
@@ -1230,20 +1328,32 @@ export const AdminPage: React.FC = () => {
                         Matched: {fc.matchedKeywords.join(', ')} · {fc.status}
                       </p>
                     </div>
-                    {fc.status === 'open' && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await updateDoc(doc(db, 'flaggedChats', fc.id), { status: 'reviewed' });
-                          setFlaggedChats((prev) =>
-                            prev.map((x) => (x.id === fc.id ? { ...x, status: 'reviewed' } : x))
-                          );
-                        }}
-                        className="px-3 py-1.5 rounded-lg border border-[#D4DCD7] text-xs font-medium"
-                      >
-                        Mark Reviewed
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {fc.messageId && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteFlaggedChatMessage(fc)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#FEF2F2] text-[#B91C1C] text-xs font-semibold hover:bg-[#FEE2E2] min-h-[34px]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t('admin.deleteMessage')}</span>
+                        </button>
+                      )}
+                      {fc.status === 'open' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await updateDoc(doc(db, 'flaggedChats', fc.id), { status: 'reviewed' });
+                            setFlaggedChats((prev) =>
+                              prev.map((x) => (x.id === fc.id ? { ...x, status: 'reviewed' } : x))
+                            );
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-[#D4DCD7] text-xs font-medium min-h-[34px]"
+                        >
+                          Mark Reviewed
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1637,50 +1747,100 @@ export const AdminPage: React.FC = () => {
 
             {/* Recent Group Messages */}
             <div className="bg-white border border-[#E4E8E5] rounded-2xl p-5 space-y-3">
-              <h2 className="text-sm font-bold text-[#111916]">{t('admin.recentMessagesTitle')}</h2>
-              <div className="divide-y divide-[#F1F4F2]">
-                {groupMessages.map((m) => {
-                  const senderUser = users.find((u) => u.uid === m.senderId);
-                  const isMuted = senderUser ? isUserCurrentlyMutedInGroup(senderUser) : false;
-                  const isSelf = senderUser?.uid === firebaseUser?.uid;
-                  return (
-                    <div key={m.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                      <div className="min-w-0 space-y-0.5">
-                        <div>
-                          <span className="font-semibold">{m.senderName}</span>: {m.text}
-                        </div>
-                        {senderUser && renderMuteBadge(senderUser)}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {senderUser && (
-                          <button
-                            type="button"
-                            disabled={isSelf || muteSubmitting}
-                            onClick={() => handleGroupMuteButton(senderUser)}
-                            className={`px-2.5 py-1.5 rounded-lg font-semibold disabled:opacity-40 ${
-                              isMuted
-                                ? 'bg-[#0B5D46] text-white'
-                                : 'border border-[#D4DCD7] hover:bg-[#F7F8F6]'
-                            }`}
-                          >
-                            {isMuted ? t('admin.unmuteGroup') : t('admin.muteGroup')}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await deleteDoc(doc(db, 'groupChat', 'main', 'messages', m.id));
-                            setGroupMessages((prev) => prev.filter((x) => x.id !== m.id));
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#FEF2F2] text-[#B91C1C]"
-                        >
-                          {t('common.delete')}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-[#111916]">{t('admin.recentMessagesTitle')}</h2>
+                <span className="text-[11px] font-mono-tabular text-[#5C6963]">
+                  {groupMessages.length}
+                </span>
               </div>
+              <input
+                type="search"
+                value={groupMsgSearch}
+                onChange={(e) => setGroupMsgSearch(e.target.value)}
+                placeholder={t('admin.filterMessagesPlaceholder')}
+                className="w-full rounded-xl border border-[#D4DCD7] px-3.5 py-2.5 text-sm min-h-[42px]"
+              />
+              {(() => {
+                const needle = groupMsgSearch.trim().toLowerCase();
+                const filteredMessages = groupMessages.filter((m) => {
+                  if (!needle) return true;
+                  return (
+                    (m.senderName || '').toLowerCase().includes(needle) ||
+                    (m.senderNumericId || '').toLowerCase().includes(needle) ||
+                    m.senderId.toLowerCase().includes(needle) ||
+                    m.text.toLowerCase().includes(needle)
+                  );
+                });
+                if (filteredMessages.length === 0) {
+                  return <p className="text-xs text-[#5C6963] py-2">{t('admin.noMatchingMessages')}</p>;
+                }
+                return (
+                  <div className="divide-y divide-[#F1F4F2] max-h-[460px] overflow-y-auto">
+                    {filteredMessages.map((m) => {
+                      const senderUser = users.find((u) => u.uid === m.senderId);
+                      const isMuted = senderUser ? isUserCurrentlyMutedInGroup(senderUser) : false;
+                      const isSelf = m.senderId === firebaseUser?.uid;
+                      const senderLabel =
+                        m.senderName ||
+                        senderUser?.name ||
+                        (m.senderNumericId ? `ID: ${m.senderNumericId}` : m.senderId);
+                      return (
+                        <div key={m.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="break-words">
+                              <span className="font-semibold text-[#111916]">{senderLabel}</span>
+                              {m.senderNumericId && (
+                                <span className="ml-1.5 font-mono-tabular text-[#5C6963]">
+                                  #{m.senderNumericId}
+                                </span>
+                              )}
+                              <span className="text-[#111916]">: {m.text}</span>
+                            </div>
+                            {senderUser && renderMuteBadge(senderUser)}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {senderUser && (
+                              <button
+                                type="button"
+                                disabled={isSelf || muteSubmitting}
+                                onClick={() => handleGroupMuteButton(senderUser)}
+                                className={`px-2.5 py-1.5 rounded-lg font-semibold min-h-[34px] disabled:opacity-40 ${
+                                  isMuted
+                                    ? 'bg-[#0B5D46] text-white'
+                                    : 'border border-[#D4DCD7] hover:bg-[#F7F8F6]'
+                                }`}
+                              >
+                                {isMuted ? t('admin.unmuteGroup') : t('admin.muteGroup')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={deletingUserMsgsUid === m.senderId}
+                              onClick={() => void handleDeleteAllGroupMessagesByUser(m.senderId, senderLabel)}
+                              className="px-2.5 py-1.5 rounded-lg border border-[#FECACA] bg-white text-[#B91C1C] font-semibold hover:bg-[#FEF2F2] min-h-[34px] disabled:opacity-50"
+                            >
+                              {deletingUserMsgsUid === m.senderId ? (
+                                <CircleLoader size="xs" />
+                              ) : (
+                                t('admin.deleteAllByUser')
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingGroupMsgId === m.id}
+                              onClick={() => void handleDeleteGroupMessage(m.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#FEF2F2] text-[#B91C1C] font-semibold hover:bg-[#FEE2E2] min-h-[34px] disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{t('common.delete')}</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         );

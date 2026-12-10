@@ -12,6 +12,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { Clock, Flag, Reply, Send, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -118,30 +119,43 @@ export const GroupChatPage: React.FC = () => {
     };
   }, [setChatHeader, t, branding.siteName]);
 
+  const userJoinedAtMs = isAdmin ? 0 : toMillis(profile?.createdAt);
+
   useEffect(() => {
     if (!firebaseUser) return;
-    const q = query(
-      collection(db, 'groupChat', 'main', 'messages'),
-      orderBy('createdAt', 'asc'),
-      limit(80)
+    const createdAtVal = profile?.createdAt;
+    const hasCreatedAtTs = Boolean(
+      createdAtVal &&
+        typeof createdAtVal === 'object' &&
+        'toMillis' in createdAtVal &&
+        typeof (createdAtVal as { toMillis?: unknown }).toMillis === 'function'
     );
+    if (!isAdmin && !hasCreatedAtTs) return;
+
+    const q = isAdmin
+      ? query(
+          collection(db, 'groupChat', 'main', 'messages'),
+          orderBy('createdAt', 'desc'),
+          limit(80)
+        )
+      : query(
+          collection(db, 'groupChat', 'main', 'messages'),
+          where('createdAt', '>=', createdAtVal),
+          orderBy('createdAt', 'desc'),
+          limit(80)
+        );
     const unsub = onSnapshot(
       q,
       (snap) => {
-        const docs = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }));
+        const docs = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }))
+          .reverse();
         setMessages(docs);
-        const latestMs = docs.reduce((max, m) => {
-          const ts =
-            m.createdAt instanceof Date
-              ? m.createdAt.getTime()
-              : m.createdAt &&
-                'toMillis' in m.createdAt &&
-                typeof m.createdAt.toMillis === 'function'
-              ? m.createdAt.toMillis()
-              : 0;
-          return Math.max(max, ts);
-        }, Date.now());
-        markGroupChatRead(latestMs);
+        const latestMs = docs.reduce((max, m) => Math.max(max, toMillis(m.createdAt)), Date.now());
+        markGroupChatRead(
+          latestMs,
+          docs.map((m) => m.id)
+        );
         setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'groupChat/main/messages')
@@ -160,7 +174,7 @@ export const GroupChatPage: React.FC = () => {
       unsub();
       unsubReceipts();
     };
-  }, [firebaseUser, markGroupChatRead]);
+  }, [firebaseUser, isAdmin, profile?.createdAt, markGroupChatRead]);
 
   // Write current user's delivered & read timestamp for group chat whenever open or new message arrives
   useEffect(() => {
@@ -305,7 +319,14 @@ export const GroupChatPage: React.FC = () => {
         }}
       >
         {messages
-          .filter((m) => !blockedUserIds.has(m.senderId) && !blockedByUserIds.has(m.senderId))
+          .filter((m) => {
+            if (blockedUserIds.has(m.senderId) || blockedByUserIds.has(m.senderId)) return false;
+            if (!isAdmin && userJoinedAtMs > 0) {
+              const mMs = toMillis(m.createdAt);
+              if (mMs > 0 && mMs < userJoinedAtMs) return false;
+            }
+            return true;
+          })
           .map((msg) => {
             const isMine = msg.senderId === firebaseUser?.uid;
             const canDelete = isMine || isAdmin;
@@ -407,10 +428,30 @@ export const GroupChatPage: React.FC = () => {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => setReportMsg(msg)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setReportMsg(msg);
+                          }}
                           aria-label={t('feed.report')}
+                          className="p-0.5 hover:opacity-100"
                         >
                           <Flag className="w-3 h-3" />
+                        </button>
+                      )}
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteMessage(msg.id);
+                          }}
+                          aria-label={t('admin.deleteMessage')}
+                          title={t('admin.deleteMessage')}
+                          className={`p-0.5 rounded transition-opacity hover:opacity-80 ${
+                            isMine ? 'text-[#FECACA]' : 'text-[#B91C1C]'
+                          }`}
+                        >
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       )}
                     </div>
@@ -490,9 +531,6 @@ export const GroupChatPage: React.FC = () => {
                   <X className="w-4 h-4" />
                 </button>
               </div>
-            )}
-            {!isAdmin && (
-              <p className="mb-1.5 text-[11px] text-[#5C6963]">{t('chat.noNumberOrLinkHint')}</p>
             )}
             <form onSubmit={handleSend} className="flex gap-2">
               <input

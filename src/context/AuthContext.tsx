@@ -80,7 +80,7 @@ interface AuthContextValue {
       backTo?: string;
     } | null
   ) => void;
-  markGroupChatRead: (latestMsgMs?: number) => void;
+  markGroupChatRead: (latestMsgMs?: number, msgIds?: string[]) => void;
   setGroupChatOpen: (open: boolean) => void;
   setActivePrivateChatId: (chatId: string | null) => void;
   awardActivityXp: (deltaXp: number, cooldownKey?: string, cooldownMs?: number) => Promise<void>;
@@ -126,6 +126,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     Array<{ id: string; senderId: string; createdAtMs: number }>
   >([]);
   const [groupLastReadMs, setGroupLastReadMs] = useState<number>(0);
+  const [receiptLastReadMs, setReceiptLastReadMs] = useState<number>(0);
+  const [seenGroupTick, setSeenGroupTick] = useState<number>(0);
   const [isGroupChatOpen, setIsGroupChatOpen] = useState<boolean>(false);
   const [activePrivateChatId, setActivePrivateChatId] = useState<string | null>(null);
   const [chatHeader, setChatHeader] = useState<{
@@ -136,6 +138,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   } | null>(null);
   const isGroupChatOpenRef = useRef<boolean>(false);
   const groupChatMsgsRef = useRef<Array<{ id: string; senderId: string; createdAtMs: number }>>([]);
+  const groupLastReadMsRef = useRef<number>(0);
+  const seenGroupMsgIdsRef = useRef<Set<string>>(new Set());
   const deliveredPrivateAckRef = useRef<Map<string, number>>(new Map());
   const deliveredGroupAckMsRef = useRef<number>(0);
   const rawPublicProfileRef = useRef<UserProfile | null>(null);
@@ -207,6 +211,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setGroupChatMsgs([]);
         groupChatMsgsRef.current = [];
         setGroupLastReadMs(0);
+        groupLastReadMsRef.current = 0;
+        setReceiptLastReadMs(0);
+        seenGroupMsgIdsRef.current = new Set();
+        setSeenGroupTick((n) => n + 1);
         setIsGroupChatOpen(false);
         isGroupChatOpenRef.current = false;
         setActivePrivateChatId(null);
@@ -226,7 +234,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const validRead = Number.isFinite(savedRead) && savedRead > 0 ? savedRead : 0;
       const savedDelivered = Number(localStorage.getItem(`bm_group_last_delivered_${user.uid}`) || '0');
       const validDelivered = Number.isFinite(savedDelivered) && savedDelivered > 0 ? savedDelivered : 0;
+      let savedSeenIds: string[] = [];
+      try {
+        const rawSeen = localStorage.getItem(`bm_group_seen_ids_${user.uid}`);
+        const parsed = rawSeen ? JSON.parse(rawSeen) : [];
+        if (Array.isArray(parsed)) {
+          savedSeenIds = parsed.filter((id): id is string => typeof id === 'string' && id.length > 0);
+        }
+      } catch {
+        savedSeenIds = [];
+      }
+      seenGroupMsgIdsRef.current = new Set(savedSeenIds.slice(-150));
+      setSeenGroupTick((n) => n + 1);
       setGroupLastReadMs(validRead);
+      groupLastReadMsRef.current = validRead;
+      setReceiptLastReadMs(0);
       deliveredGroupAckMsRef.current = Math.max(validRead, validDelivered);
       await checkAdminStatus(user);
       setAuthReady(true);
@@ -492,36 +514,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       () => {}
     );
 
-    // Group chat listener for real-time unread message count
-    const unsubGroupChat = onSnapshot(
-      query(collection(db, 'groupChat', 'main', 'messages'), orderBy('createdAt', 'desc'), limit(80)),
-      (snap) => {
-        const mapped = snap.docs.map((d) => {
-          const data = d.data() as {
-            senderId?: string;
-            createdAt?: { toMillis?: () => number } | null;
-          };
-          const createdAtMs =
-            data.createdAt && typeof data.createdAt.toMillis === 'function'
-              ? data.createdAt.toMillis()
-              : 0;
-          return {
-            id: d.id,
-            senderId: String(data.senderId || ''),
-            createdAtMs,
-          };
-        });
-        groupChatMsgsRef.current = mapped;
-        setGroupChatMsgs(mapped);
-        if (isGroupChatOpenRef.current) {
-          const latestMs = mapped.reduce((max, m) => Math.max(max, m.createdAtMs), Date.now());
-          setGroupLastReadMs(latestMs);
-          localStorage.setItem(`bm_group_last_read_${uid}`, String(latestMs));
-        }
-      },
-      () => {}
-    );
-
     // Live settings listeners (gamification & moderation)
     const unsubGamification = onSnapshot(
       doc(db, 'settings', 'gamification'),
@@ -562,11 +554,115 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubBlockedMe();
       unsubNotifs();
       unsubPrivateChats();
-      unsubGroupChat();
       unsubGamification();
       unsubModeration();
     };
   }, [authReady, firebaseUser]);
+
+  const recordSeenGroupMsgs = useCallback(
+    (uid: string, ids: string[], minReadMs?: number) => {
+      let seenChanged = false;
+      for (const id of ids) {
+        if (id && !seenGroupMsgIdsRef.current.has(id)) {
+          seenGroupMsgIdsRef.current.add(id);
+          seenChanged = true;
+        }
+      }
+      if (seenChanged) {
+        if (seenGroupMsgIdsRef.current.size > 150) {
+          seenGroupMsgIdsRef.current = new Set(Array.from(seenGroupMsgIdsRef.current).slice(-150));
+        }
+        try {
+          localStorage.setItem(
+            `bm_group_seen_ids_${uid}`,
+            JSON.stringify(Array.from(seenGroupMsgIdsRef.current))
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+        setSeenGroupTick((n) => n + 1);
+      }
+
+      if (typeof minReadMs === 'number' && minReadMs > groupLastReadMsRef.current) {
+        groupLastReadMsRef.current = minReadMs;
+        setGroupLastReadMs(minReadMs);
+        localStorage.setItem(`bm_group_last_read_${uid}`, String(minReadMs));
+      }
+    },
+    []
+  );
+
+  // Group chat messages & receipt listener (scoped to >= user join time for non-admins)
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.uid) return;
+    const uid = firebaseUser.uid;
+    const createdAtVal = rawPublicProfile?.createdAt;
+    const hasCreatedAtTs = Boolean(
+      createdAtVal &&
+        typeof createdAtVal === 'object' &&
+        'toMillis' in createdAtVal &&
+        typeof (createdAtVal as { toMillis?: unknown }).toMillis === 'function'
+    );
+    if (!isAdmin && !hasCreatedAtTs) return;
+
+    const unsubReceipt = onSnapshot(
+      doc(db, 'groupChat', 'main', 'receipts', uid),
+      (snap) => {
+        if (!snap.exists()) return;
+        const readMs = toMillis(snap.data()?.lastReadAt);
+        if (readMs > 0) {
+          setReceiptLastReadMs((prev) => Math.max(prev, readMs));
+        }
+      },
+      () => {}
+    );
+
+    const groupMsgQuery = isAdmin
+      ? query(collection(db, 'groupChat', 'main', 'messages'), orderBy('createdAt', 'desc'), limit(80))
+      : query(
+          collection(db, 'groupChat', 'main', 'messages'),
+          where('createdAt', '>=', createdAtVal),
+          orderBy('createdAt', 'desc'),
+          limit(80)
+        );
+
+    const unsubGroupChat = onSnapshot(
+      groupMsgQuery,
+      (snap) => {
+        const mapped = snap.docs.map((d) => {
+          const data = d.data() as {
+            senderId?: string;
+            createdAt?: { toMillis?: () => number } | null;
+          };
+          const createdAtMs =
+            data.createdAt && typeof data.createdAt.toMillis === 'function'
+              ? data.createdAt.toMillis()
+              : 0;
+          return {
+            id: d.id,
+            senderId: String(data.senderId || ''),
+            createdAtMs,
+          };
+        });
+        groupChatMsgsRef.current = mapped;
+        setGroupChatMsgs(mapped);
+        if (isGroupChatOpenRef.current) {
+          const latestMs = mapped.reduce((max, m) => Math.max(max, m.createdAtMs), Date.now());
+          recordSeenGroupMsgs(
+            uid,
+            mapped.map((m) => m.id),
+            latestMs
+          );
+        }
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubReceipt();
+      unsubGroupChat();
+    };
+  }, [authReady, firebaseUser?.uid, isAdmin, rawPublicProfile?.createdAt, recordSeenGroupMsgs]);
 
   // Acknowledge delivery (2 gray ticks) for private chats received while signed in
   useEffect(() => {
@@ -616,7 +712,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [firebaseUser, profile, groupChatMsgs, isGroupChatOpen]);
 
   const markGroupChatRead = useCallback(
-    (latestMsgMs?: number) => {
+    (latestMsgMs?: number, msgIds?: string[]) => {
       const uid = firebaseUser?.uid;
       if (!uid) return;
       const maxFromDocs = groupChatMsgsRef.current.reduce(
@@ -624,10 +720,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         0
       );
       const nextMs = Math.max(Date.now(), latestMsgMs || 0, maxFromDocs);
-      setGroupLastReadMs(nextMs);
-      localStorage.setItem(`bm_group_last_read_${uid}`, String(nextMs));
+      const combinedIds = [
+        ...groupChatMsgsRef.current.map((m) => m.id),
+        ...(msgIds || []),
+      ];
+      recordSeenGroupMsgs(uid, combinedIds, nextMs);
     },
-    [firebaseUser]
+    [firebaseUser?.uid, recordSeenGroupMsgs]
   );
 
   const setGroupChatOpen = useCallback((open: boolean) => {
@@ -726,13 +825,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const unreadGroupChats = useMemo(() => {
     if (!firebaseUser || isGroupChatOpen) return 0;
     const uid = firebaseUser.uid;
+    const userJoinedAtMs = isAdmin ? 0 : toMillis(rawPublicProfile?.createdAt);
+    const effectiveLastReadMs = Math.max(userJoinedAtMs, receiptLastReadMs, groupLastReadMs);
     return groupChatMsgs.reduce((count, msg) => {
       if (!msg.senderId || msg.senderId === uid) return count;
       if (blockedUserIds.has(msg.senderId) || blockedByUserIds.has(msg.senderId)) return count;
-      if (msg.createdAtMs > groupLastReadMs) return count + 1;
-      return count;
+      if (seenGroupMsgIdsRef.current.has(msg.id)) return count;
+      if (msg.createdAtMs <= 0 || msg.createdAtMs <= effectiveLastReadMs) return count;
+      return count + 1;
     }, 0);
-  }, [firebaseUser, isGroupChatOpen, groupChatMsgs, blockedUserIds, blockedByUserIds, groupLastReadMs]);
+  }, [
+    firebaseUser,
+    isAdmin,
+    rawPublicProfile?.createdAt,
+    isGroupChatOpen,
+    groupChatMsgs,
+    blockedUserIds,
+    blockedByUserIds,
+    receiptLastReadMs,
+    groupLastReadMs,
+    seenGroupTick,
+  ]);
 
   const switchLanguage = useCallback(
     async (_lang: LanguageCode) => {

@@ -339,6 +339,12 @@
     "settingsSaveError": "Could not save settings. Please try again.",
     "manualCleanupInactiveUsers": "Purge Inactive Users (> 6 Months)",
     "inactiveUsersPurged": "Removed {{count}} inactive profile(s) (> 6 months).",
-    "inactiveAutoCleanupDesc": "Member profiles inactive for more than 6 months are automatically removed."
+    "inactiveAutoCleanupDesc": "Member profiles inactive for more than 6 months are automatically removed.",
+    "deleteMessage": "Delete Message",
+    "deleteAllByUser": "Delete All by User",
+    "messageDeleted": "Message deleted.",
+    "userMessagesDeleted": "Deleted {{count}} message(s) by {{name}}.",
+    "noMatchingMessages": "No messages match this filter.",
+    "filterMessagesPlaceholder": "Filter messages by member name, ID, or text..."
   }
 }

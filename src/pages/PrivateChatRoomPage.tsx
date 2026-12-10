@@ -4,6 +4,7 @@ import {
   addDoc,
   arrayUnion,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   increment,
@@ -308,6 +309,16 @@ export const PrivateChatRoomPage: React.FC = () => {
     }
   };
 
+  const handleAdminDeleteMessage = async (messageId: string) => {
+    setActionMenuMsgId(null);
+    if (!chatId || !isAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'chats', chatId, 'messages', messageId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `chats/${chatId}/messages/${messageId}`);
+    }
+  };
+
   return (
     <div className="w-full max-w-3xl mx-auto flex-1 min-h-0 flex flex-col bg-white md:border md:border-[#E4E8E5] md:rounded-2xl overflow-hidden">
       {/* 7-day auto clear notice */}
@@ -417,11 +428,31 @@ export const PrivateChatRoomPage: React.FC = () => {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => setReportMsg(msg)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setReportMsg(msg);
+                          }}
                           title={t('feed.report')}
-                          className="hover:opacity-100"
+                          aria-label={t('feed.report')}
+                          className="p-0.5 hover:opacity-100"
                         >
                           <Flag className="w-3 h-3" />
+                        </button>
+                      )}
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleAdminDeleteMessage(msg.id);
+                          }}
+                          title={t('admin.deleteMessage')}
+                          aria-label={t('admin.deleteMessage')}
+                          className={`p-0.5 rounded transition-opacity hover:opacity-80 ${
+                            isMine ? 'text-[#FECACA]' : 'text-[#B91C1C]'
+                          }`}
+                        >
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       )}
                     </div>
@@ -434,7 +465,7 @@ export const PrivateChatRoomPage: React.FC = () => {
                 {showActionMenu && (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="mt-1.5 inline-flex items-center gap-1.5 bg-white border border-[#E4E8E5] rounded-xl p-1 shadow-md z-10"
+                    className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 bg-white border border-[#E4E8E5] rounded-xl p-1 shadow-md z-10"
                   >
                     {!cannotMessage && (
                       <button
@@ -454,6 +485,16 @@ export const PrivateChatRoomPage: React.FC = () => {
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>{t('chat.deleteForMe')}</span>
                     </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => void handleAdminDeleteMessage(msg.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#B91C1C] text-white text-xs font-semibold hover:bg-[#991B1B] min-h-[34px]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{t('admin.deleteMessage')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setActionMenuMsgId(null)}
@@ -493,9 +534,6 @@ export const PrivateChatRoomPage: React.FC = () => {
                   <X className="w-4 h-4" />
                 </button>
               </div>
-            )}
-            {!isAdmin && (
-              <p className="mb-1.5 text-[11px] text-[#5C6963]">{t('chat.noNumberOrLinkHint')}</p>
             )}
             <form onSubmit={handleSend} className="flex gap-2">
               <input

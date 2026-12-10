@@ -698,7 +698,13 @@ service cloud.firestore {
 
     // 9. Public Group Chat ("Bahrain Malayali")
     match /groupChat/main/messages/{messageId} {
-      allow get, list: if isSignedIn();
+      allow get, list: if isSignedIn() && (
+        isAdmin() ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          existing().createdAt >= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.createdAt
+        )
+      );
       allow create: if isValidId(messageId) && isVerified() && userNotBanned() &&
         (
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isMutedInGroup == false ||
