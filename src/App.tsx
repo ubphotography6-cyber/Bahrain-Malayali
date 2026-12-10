@@ -19,16 +19,13 @@ import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
 import { CompleteProfilePage } from './pages/CompleteProfilePage';
 import { ProfileCompletionGate } from './components/ProfileCompletionGate';
 import { PWAInstallBanner } from './components/PWAInstallButton';
+import { CircleLoader } from './components/CircleLoader';
 
 const AppRoutes: React.FC = () => {
-  const { firebaseUser, profile, authReady } = useAuth();
+  const { firebaseUser, profile, authReady, profileLoaded } = useAuth();
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F7F8F6] text-sm text-[#5C6963]">
-        ലോഡ് ചെയ്യുന്നു...
-      </div>
-    );
+  if (!authReady || (firebaseUser && firebaseUser.emailVerified && !profileLoaded)) {
+    return <CircleLoader fullScreen size="lg" />;
   }
 
   // Unauthenticated, unverified, or banned users see Google Auth/Ban screen

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { ArrowLeft, Camera, Loader2 } from 'lucide-react';
+import { doc, getDoc, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
+import { ArrowLeft, Camera, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { db } from '../firebase';
 import {
@@ -10,13 +10,15 @@ import {
 } from '../constants/keralaDistricts';
 import { useAuth } from '../context/AuthContext';
 import { ScrollableSelect } from '../components/ScrollableSelect';
-import { compressImageUnder90KB } from '../utils/imageCompression';
-import { isCloudinaryConfigured, uploadImageToCloudinary } from '../utils/cloudinary';
+import { CircleLoader } from '../components/CircleLoader';
+import {
+  deleteAvatarFromCloudinary,
+  replaceProfileAvatar,
+} from '../utils/cloudinary';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
-import type { LanguageCode } from '../types';
 
 export const EditProfilePage: React.FC = () => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const { firebaseUser, profile, refreshProfile, switchLanguage } = useAuth();
 
@@ -36,15 +38,13 @@ export const EditProfilePage: React.FC = () => {
     initialCity && !knownCityMatch ? initialCity : ''
   );
   const [phone, setPhone] = useState('');
-  const [language, setLanguage] = useState<LanguageCode>(profile?.language || 'ml');
   const [avatarUrl, setAvatarUrl] = useState(profile?.avatarUrl || '');
   const [avatarPublicId, setAvatarPublicId] = useState(profile?.avatarPublicId || '');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [compressedLabel, setCompressedLabel] = useState<string | null>(null);
+  const [photoStatusMsg, setPhotoStatusMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const lang = i18n.language === 'en' ? 'en' : 'ml';
 
   useEffect(() => {
     if (!firebaseUser) return;
@@ -70,23 +70,72 @@ export const EditProfilePage: React.FC = () => {
 
   const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    e.target.value = '';
+    if (!file || !firebaseUser) return;
     setErrorMsg(null);
+    setPhotoStatusMsg(null);
     setUploadingAvatar(true);
     try {
-      const compressed = await compressImageUnder90KB(file, { maxDimension: 512 });
-      setCompressedLabel(`${compressed.sizeKB} KB`);
-      if (isCloudinaryConfigured()) {
-        const uploaded = await uploadImageToCloudinary(
-          compressed.file,
-          'bahrain_malayali/avatars'
-        );
-        setAvatarUrl(uploaded.secure_url);
-        setAvatarPublicId(uploaded.public_id);
+      const previousPublicId = avatarPublicId || profile?.avatarPublicId || '';
+      const result = await replaceProfileAvatar({
+        file,
+        uid: firebaseUser.uid,
+        previousPublicId,
+      });
+
+      await updateDoc(doc(db, 'users', firebaseUser.uid), {
+        avatarUrl: result.secure_url,
+        avatarPublicId: result.public_id,
+        updatedAt: serverTimestamp(),
+      });
+
+      setAvatarUrl(result.secure_url);
+      setAvatarPublicId(result.public_id);
+      setCompressedLabel(`${result.sizeKB} KB`);
+
+      if (previousPublicId && !result.oldDeleted) {
+        setPhotoStatusMsg(t('profile.oldPhotoDeleteFailed'));
       } else {
-        setErrorMsg(t('createPost.cloudinaryMissing'));
+        setPhotoStatusMsg(t('profile.photoUpdated'));
       }
-    } catch {
+
+      await refreshProfile();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (message === 'CLOUDINARY_NOT_CONFIGURED') {
+        setErrorMsg(t('profile.cloudinaryConfigHint'));
+      } else {
+        setErrorMsg(t('common.errorGeneric'));
+      }
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!firebaseUser || (!avatarUrl && !avatarPublicId)) return;
+    setErrorMsg(null);
+    setPhotoStatusMsg(null);
+    setUploadingAvatar(true);
+    try {
+      const previousPublicId = avatarPublicId || profile?.avatarPublicId || '';
+      if (previousPublicId) {
+        await deleteAvatarFromCloudinary(previousPublicId);
+      }
+
+      await updateDoc(doc(db, 'users', firebaseUser.uid), {
+        avatarUrl: '',
+        avatarPublicId: '',
+        updatedAt: serverTimestamp(),
+      });
+
+      setAvatarUrl('');
+      setAvatarPublicId('');
+      setCompressedLabel(null);
+      setPhotoStatusMsg(t('profile.photoRemoved'));
+      await refreshProfile();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${firebaseUser.uid}`);
       setErrorMsg(t('common.errorGeneric'));
     } finally {
       setUploadingAvatar(false);
@@ -119,7 +168,7 @@ export const EditProfilePage: React.FC = () => {
         profileCompleted: true,
         avatarUrl,
         avatarPublicId,
-        language,
+        language: 'en',
         updatedAt: serverTimestamp(),
       });
 
@@ -137,7 +186,7 @@ export const EditProfilePage: React.FC = () => {
       );
 
       await batch.commit();
-      await switchLanguage(language);
+      await switchLanguage('en');
       await refreshProfile();
       navigate('/profile');
     } catch (err) {
@@ -165,33 +214,56 @@ export const EditProfilePage: React.FC = () => {
         className="bg-white border border-[#E4E8E5] rounded-2xl p-5 md:p-6 space-y-5"
       >
         {errorMsg && <p className="text-xs text-[#B91C1C] bg-[#FEF2F2] p-3 rounded-xl">{errorMsg}</p>}
+        {photoStatusMsg && !errorMsg && (
+          <p className="text-xs text-[#0B5D46] bg-[#ECFDF5] p-3 rounded-xl">{photoStatusMsg}</p>
+        )}
 
         {/* Avatar */}
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
           {avatarUrl ? (
             <img
               src={avatarUrl}
               alt={name}
               referrerPolicy="no-referrer"
-              className="w-16 h-16 rounded-full object-cover border border-[#E4E8E5]"
+              className="w-16 h-16 rounded-full object-cover border border-[#E4E8E5] shrink-0"
             />
           ) : (
-            <div className="w-16 h-16 rounded-full bg-[#0B5D46]/10 text-[#0B5D46] flex items-center justify-center text-xl font-bold">
+            <div className="w-16 h-16 rounded-full bg-[#0B5D46]/10 text-[#0B5D46] flex items-center justify-center text-xl font-bold shrink-0">
               {name.charAt(0).toUpperCase()}
             </div>
           )}
-          <div>
-            <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#D4DCD7] text-xs font-medium cursor-pointer hover:bg-[#F7F8F6] min-h-[40px]">
-              {uploadingAvatar ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Camera className="w-4 h-4 text-[#0B5D46]" />
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#D4DCD7] text-xs font-medium cursor-pointer hover:bg-[#F7F8F6] min-h-[40px]">
+                {uploadingAvatar ? (
+                  <CircleLoader size="xs" />
+                ) : (
+                  <Camera className="w-4 h-4 text-[#0B5D46]" />
+                )}
+                <span>{t('profile.changePhoto')}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleAvatarChange}
+                  disabled={uploadingAvatar}
+                  className="hidden"
+                />
+              </label>
+
+              {(avatarUrl || avatarPublicId) && (
+                <button
+                  type="button"
+                  onClick={handleRemoveAvatar}
+                  disabled={uploadingAvatar}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#FECACA] text-xs font-medium text-[#B91C1C] hover:bg-[#FEF2F2] disabled:opacity-50 min-h-[40px]"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t('profile.removePhoto')}</span>
+                </button>
               )}
-              <span>{t('createPost.images')}</span>
-              <input type="file" accept="image/*" onChange={handleAvatarChange} className="hidden" />
-            </label>
+            </div>
             {compressedLabel && (
-              <p className="mt-1 text-[11px] font-mono-tabular text-[#0B5D46]">
+              <p className="text-[11px] font-mono-tabular text-[#0B5D46]">
                 {compressedLabel} (≤ 90 KB)
               </p>
             )}
@@ -207,7 +279,7 @@ export const EditProfilePage: React.FC = () => {
             maxLength={80}
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-sm min-h-[44px]"
+            className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-base sm:text-sm min-h-[44px]"
           />
         </div>
 
@@ -219,41 +291,25 @@ export const EditProfilePage: React.FC = () => {
             value={bio}
             onChange={(e) => setBio(e.target.value)}
             placeholder={t('profile.bioPlaceholder')}
-            className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-sm"
+            className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-base sm:text-sm"
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-[#111916] mb-1.5">
-              {t('profile.gender')} <span className="text-[#B91C1C]">*</span>
-            </label>
-            <select
-              required
-              value={gender}
-              onChange={(e) => setGender(e.target.value as 'male' | 'female' | 'other' | '')}
-              className="w-full rounded-xl border border-[#D4DCD7] bg-white px-3.5 py-2.5 text-sm min-h-[44px]"
-            >
-              <option value="">{t('profile.selectGender')}</option>
-              <option value="male">{t('profile.male')}</option>
-              <option value="female">{t('profile.female')}</option>
-              <option value="other">{t('profile.otherGender')}</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-[#111916] mb-1.5">
-              {t('profile.language')}
-            </label>
-            <select
-              value={language}
-              onChange={(e) => setLanguage(e.target.value as LanguageCode)}
-              className="w-full rounded-xl border border-[#D4DCD7] bg-white px-3.5 py-2.5 text-sm min-h-[44px]"
-            >
-              <option value="ml">മലയാളം (Malayalam)</option>
-              <option value="en">English</option>
-            </select>
-          </div>
+        <div>
+          <label className="block text-sm font-medium text-[#111916] mb-1.5">
+            {t('profile.gender')} <span className="text-[#B91C1C]">*</span>
+          </label>
+          <select
+            required
+            value={gender}
+            onChange={(e) => setGender(e.target.value as 'male' | 'female' | 'other' | '')}
+            className="w-full rounded-xl border border-[#D4DCD7] bg-white px-3.5 py-2.5 text-base sm:text-sm min-h-[44px]"
+          >
+            <option value="">{t('profile.selectGender')}</option>
+            <option value="male">{t('profile.male')}</option>
+            <option value="female">{t('profile.female')}</option>
+            <option value="other">{t('profile.otherGender')}</option>
+          </select>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -272,7 +328,7 @@ export const EditProfilePage: React.FC = () => {
               }}
               options={KERALA_DISTRICTS.map((d) => ({
                 value: d.id,
-                label: lang === 'en' ? d.en : d.ml,
+                label: d.en,
               }))}
             />
           </div>
@@ -289,7 +345,7 @@ export const EditProfilePage: React.FC = () => {
               options={[
                 ...getCitiesForDistrict(district).map((c) => ({
                   value: c.id,
-                  label: lang === 'en' ? c.en : c.ml,
+                  label: c.en,
                 })),
                 { value: '__other__', label: t('profile.otherCity') },
               ]}
@@ -306,7 +362,7 @@ export const EditProfilePage: React.FC = () => {
               value={customCity}
               onChange={(e) => setCustomCity(e.target.value)}
               placeholder={t('profile.enterCityPlaceholder')}
-              className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-sm min-h-[44px]"
+              className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-base sm:text-sm min-h-[44px]"
             />
           </div>
         )}
@@ -320,7 +376,7 @@ export const EditProfilePage: React.FC = () => {
             maxLength={30}
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
-            className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-sm min-h-[44px]"
+            className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-base sm:text-sm min-h-[44px]"
           />
         </div>
 
@@ -329,7 +385,7 @@ export const EditProfilePage: React.FC = () => {
           disabled={saving || uploadingAvatar}
           className="w-full py-3 rounded-xl bg-[#0B5D46] text-white text-sm font-semibold hover:bg-[#094B38] disabled:opacity-50 min-h-[48px]"
         >
-          {saving ? t('common.loading') : t('common.save')}
+          {saving ? <CircleLoader size="sm" tone="light" /> : t('common.save')}
         </button>
       </form>
     </div>

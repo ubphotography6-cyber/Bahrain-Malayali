@@ -17,11 +17,12 @@ import { useTranslation } from 'react-i18next';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { MessageTicks, toMillis, type MessageTickStatus } from '../components/MessageTicks';
+import { CircleLoader } from '../components/CircleLoader';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import type { PrivateChat, UserProfile } from '../types';
 
 export const ChatListPage: React.FC = () => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const {
     firebaseUser,
@@ -37,8 +38,6 @@ export const ChatListPage: React.FC = () => {
   const [memberSearch, setMemberSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const lang = i18n.language === 'en' ? 'en' : 'ml';
 
   useEffect(() => {
     if (!firebaseUser) return;
@@ -128,7 +127,7 @@ export const ChatListPage: React.FC = () => {
     : [];
 
   return (
-    <div className="max-w-3xl mx-auto space-y-5">
+    <div className="max-w-3xl mx-auto w-full min-w-0 space-y-5">
       {/* Auto-Clear 7-Day Notice */}
       <div className="rounded-2xl bg-[#FEFCE8] border border-[#FDE68A] px-4 py-3 flex items-center gap-2.5 text-xs text-[#92400E]">
         <Clock className="w-4 h-4 shrink-0" />
@@ -138,23 +137,21 @@ export const ChatListPage: React.FC = () => {
       {/* Bahrain Malayali Public Group Chat Card */}
       <Link
         to="/group-chat"
-        className="flex items-center justify-between gap-4 bg-white border border-[#E4E8E5] rounded-2xl p-4 hover:border-[#0B5D46] transition-colors"
+        className="flex items-center justify-between gap-3 sm:gap-4 bg-white border border-[#E4E8E5] rounded-2xl p-3.5 sm:p-4 hover:border-[#0B5D46] transition-colors"
       >
-        <div className="flex items-center gap-3.5 min-w-0">
+        <div className="flex items-center gap-3 sm:gap-3.5 min-w-0">
           <img
             src={branding.logoUrl}
             alt={branding.siteName}
             referrerPolicy="no-referrer"
-            className="w-12 h-12 rounded-2xl object-cover border border-[#E4E8E5] bg-white shrink-0"
+            className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl object-cover border border-[#E4E8E5] bg-white shrink-0"
           />
           <div className="min-w-0">
-            <h2 className="text-base font-bold text-[#111916] truncate">
+            <h2 className="text-sm sm:text-base font-bold text-[#111916] truncate">
               {t('chat.groupChatTitle')}
             </h2>
             <p className="text-xs text-[#5C6963] truncate">
-              {lang === 'en'
-                ? 'Open community room for all registered members'
-                : 'രജിസ്റ്റർ ചെയ്ത എല്ലാ അംഗങ്ങൾക്കുമുള്ള പൊതു ഗ്രൂപ്പ് ചാറ്റ്'}
+              Open community room for all registered members
             </p>
           </div>
         </div>
@@ -171,19 +168,15 @@ export const ChatListPage: React.FC = () => {
       </Link>
 
       {/* Search Members by Name or 5-Digit ID to Start Chat */}
-      <div className="bg-white border border-[#E4E8E5] rounded-2xl p-4 space-y-3">
+      <div className="bg-white border border-[#E4E8E5] rounded-2xl p-3.5 sm:p-4 space-y-3">
         <div className="relative">
           <Search className="w-4 h-4 text-[#5C6963] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"
             value={memberSearch}
             onChange={(e) => setMemberSearch(e.target.value)}
-            placeholder={
-              lang === 'en'
-                ? 'Search member by name or 5-digit ID (e.g. 10001)...'
-                : 'പേര് അല്ലെങ്കിൽ 5-അക്ക ID (ഉദാ: 10001) തിരയുക...'
-            }
-            className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#D4DCD7] text-sm min-h-[44px] focus:outline-none focus:border-[#0B5D46]"
+            placeholder="Search member by name or 5-digit ID (e.g. 10001)..."
+            className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#D4DCD7] text-base sm:text-sm min-h-[44px] focus:outline-none focus:border-[#0B5D46]"
           />
         </div>
 
@@ -220,7 +213,9 @@ export const ChatListPage: React.FC = () => {
         </div>
 
         {loading ? (
-          <div className="p-6 text-center text-xs text-[#5C6963]">{t('common.loading')}</div>
+          <div className="p-8 flex items-center justify-center">
+            <CircleLoader size="md" />
+          </div>
         ) : chats.length === 0 ? (
           <div className="p-8 text-center text-sm text-[#5C6963]">{t('chat.noChats')}</div>
         ) : (

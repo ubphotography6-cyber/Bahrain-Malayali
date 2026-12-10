@@ -4,6 +4,7 @@ import { X, Flag } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
+import { CircleLoader } from './CircleLoader';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import type { ReportReason, ReportTargetType } from '../types';
 
@@ -138,9 +139,9 @@ export const ReportModal: React.FC<ReportModalProps> = ({
               <button
                 type="submit"
                 disabled={submitting}
-                className="flex-1 py-2.5 rounded-xl bg-[#B91C1C] text-white text-sm font-medium hover:bg-[#991B1B] disabled:opacity-50 min-h-[44px]"
+                className="flex-1 py-2.5 rounded-xl bg-[#B91C1C] text-white text-sm font-medium hover:bg-[#991B1B] disabled:opacity-50 min-h-[44px] flex items-center justify-center"
               >
-                {submitting ? t('common.loading') : t('common.submit')}
+                {submitting ? <CircleLoader size="sm" tone="light" /> : t('common.submit')}
               </button>
             </div>
           </form>

@@ -13,7 +13,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { Bell, Globe, LogOut, ShieldCheck, UserX } from 'lucide-react';
+import { Bell, LogOut, ShieldCheck, UserX } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
@@ -22,13 +22,11 @@ import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import type { NotificationItem, UserProfile } from '../types';
 
 export const SettingsPage: React.FC = () => {
-  const { t, i18n } = useTranslation();
-  const { firebaseUser, profile, switchLanguage, logout } = useAuth();
+  const { t } = useTranslation();
+  const { firebaseUser, profile, logout } = useAuth();
 
   const [blockedUsers, setBlockedUsers] = useState<{ blockId: string; user: UserProfile | null; uid: string }[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-
-  const lang = i18n.language === 'en' ? 'en' : 'ml';
 
   useEffect(() => {
     if (!firebaseUser) return;
@@ -100,38 +98,6 @@ export const SettingsPage: React.FC = () => {
   return (
     <div className="max-w-2xl mx-auto space-y-5">
       <h1 className="text-xl font-bold text-[#111916]">{t('settings.title')}</h1>
-
-      {/* Language */}
-      <section className="bg-white border border-[#E4E8E5] rounded-2xl p-5 space-y-3">
-        <div className="flex items-center gap-2 text-sm font-semibold text-[#111916]">
-          <Globe className="w-4 h-4 text-[#0B5D46]" />
-          <span>{t('settings.languageSection')}</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => switchLanguage('ml')}
-            className={`py-2.5 rounded-xl text-sm font-medium border min-h-[44px] ${
-              lang === 'ml'
-                ? 'bg-[#0B5D46] text-white border-[#0B5D46]'
-                : 'border-[#D4DCD7] text-[#111916]'
-            }`}
-          >
-            മലയാളം (Default)
-          </button>
-          <button
-            type="button"
-            onClick={() => switchLanguage('en')}
-            className={`py-2.5 rounded-xl text-sm font-medium border min-h-[44px] ${
-              lang === 'en'
-                ? 'bg-[#0B5D46] text-white border-[#0B5D46]'
-                : 'border-[#D4DCD7] text-[#111916]'
-            }`}
-          >
-            English
-          </button>
-        </div>
-      </section>
 
       {/* Privacy Settings */}
       <section className="bg-white border border-[#E4E8E5] rounded-2xl p-5 space-y-4">

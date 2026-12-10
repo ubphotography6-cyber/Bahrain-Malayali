@@ -17,19 +17,20 @@ import { MIN_POST_LEVEL } from '../constants/keralaDistricts';
 import { useAuth } from '../context/AuthContext';
 import { allocateUniquePostId } from '../utils/idGenerator';
 import { compressImageUnder90KB } from '../utils/imageCompression';
-import { isCloudinaryConfigured, uploadImageToCloudinary } from '../utils/cloudinary';
+import { checkCloudinaryAvailability, isCloudinaryConfigured, uploadImageToCloudinary } from '../utils/cloudinary';
 import {
   calculateLevelFromXp,
   checkClientRateLimit,
   evaluateTextModeration,
 } from '../utils/moderation';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
+import { CircleLoader } from '../components/CircleLoader';
 import type { Post, PostImage } from '../types';
 
 export const CreatePostPage: React.FC = () => {
   const { postId } = useParams<{ postId: string }>();
   const isEditing = Boolean(postId);
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const {
     firebaseUser,
@@ -41,7 +42,6 @@ export const CreatePostPage: React.FC = () => {
     moderationSettings,
   } = useAuth();
 
-  const lang = i18n.language === 'en' ? 'en' : 'ml';
   const activeCategories = categories.filter((c) => c.active);
 
   const [categoryId, setCategoryId] = useState(activeCategories[0]?.id || 'general');
@@ -72,7 +72,11 @@ export const CreatePostPage: React.FC = () => {
 
   const selectedCategory = categories.find((c) => c.id === categoryId);
   const isJobPost = Boolean(selectedCategory?.isJob || categoryId === 'job');
-  const cloudinaryReady = isCloudinaryConfigured();
+  const [cloudinaryReady, setCloudinaryReady] = useState<boolean>(() => isCloudinaryConfigured());
+
+  useEffect(() => {
+    void checkCloudinaryAvailability().then((ready) => setCloudinaryReady(ready));
+  }, []);
 
   // Load existing post when editing
   useEffect(() => {
@@ -430,7 +434,7 @@ export const CreatePostPage: React.FC = () => {
           >
             {activeCategories.map((cat) => (
               <option key={cat.id} value={cat.id}>
-                {lang === 'en' ? cat.en : cat.ml}
+                {cat.en}
               </option>
             ))}
           </select>
@@ -646,13 +650,15 @@ export const CreatePostPage: React.FC = () => {
         <button
           type="submit"
           disabled={submitting || compressing}
-          className="w-full py-3 rounded-xl bg-[#0B5D46] text-white text-sm font-semibold hover:bg-[#094B38] disabled:opacity-50 min-h-[48px]"
+          className="w-full py-3 rounded-xl bg-[#0B5D46] text-white text-sm font-semibold hover:bg-[#094B38] disabled:opacity-50 min-h-[48px] flex items-center justify-center"
         >
-          {submitting
-            ? t('common.loading')
-            : isEditing
-            ? t('createPost.update')
-            : t('createPost.publish')}
+          {submitting ? (
+            <CircleLoader size="sm" tone="light" />
+          ) : isEditing ? (
+            t('createPost.update')
+          ) : (
+            t('createPost.publish')
+          )}
         </button>
       </form>
       )}

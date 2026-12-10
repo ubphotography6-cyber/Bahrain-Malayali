@@ -3,7 +3,7 @@ import type { GamificationSettings, KeywordItem } from '../types';
 
 // Baseline client-side moderation rules (supplemented by Firestore `keywords` collection)
 export const DEFAULT_KEYWORDS: Omit<KeywordItem, 'id'>[] = [
-  // Sexual contact (English, Manglish, Malayalam)
+  // Sexual contact
   { phrase: 'paid sex', category: 'sexual_contact', language: 'en', severity: 'severe', active: true },
   { phrase: 'escort service', category: 'sexual_contact', language: 'en', severity: 'severe', active: true },
   { phrase: 'call girl', category: 'sexual_contact', language: 'en', severity: 'severe', active: true },
@@ -13,9 +13,6 @@ export const DEFAULT_KEYWORDS: Omit<KeywordItem, 'id'>[] = [
   { phrase: 'kambi', category: 'sexual_contact', language: 'manglish', severity: 'severe', active: true },
   { phrase: 'kalikkan undo', category: 'sexual_contact', language: 'manglish', severity: 'severe', active: true },
   { phrase: 'kali venam', category: 'sexual_contact', language: 'manglish', severity: 'severe', active: true },
-  { phrase: 'സെക്സ്', category: 'sexual_contact', language: 'ml', severity: 'severe', active: true },
-  { phrase: 'കമ്പി', category: 'sexual_contact', language: 'ml', severity: 'severe', active: true },
-  { phrase: 'വ്യഭിചാരം', category: 'sexual_contact', language: 'ml', severity: 'severe', active: true },
 
   // Illegal deals / drugs / alcohol / contraband
   { phrase: 'weed for sale', category: 'illegal_deals', language: 'en', severity: 'severe', active: true },
@@ -25,21 +22,16 @@ export const DEFAULT_KEYWORDS: Omit<KeywordItem, 'id'>[] = [
   { phrase: 'illegal liquor', category: 'illegal_deals', language: 'en', severity: 'severe', active: true },
   { phrase: 'ganja', category: 'illegal_deals', language: 'manglish', severity: 'severe', active: true },
   { phrase: 'kanjav', category: 'illegal_deals', language: 'manglish', severity: 'severe', active: true },
-  { phrase: 'കഞ്ചാവ്', category: 'illegal_deals', language: 'ml', severity: 'severe', active: true },
-  { phrase: 'മയക്കുമരുന്ന്', category: 'illegal_deals', language: 'ml', severity: 'severe', active: true },
-  { phrase: 'വ്യാജ പാസ്പോർട്ട്', category: 'illegal_deals', language: 'ml', severity: 'severe', active: true },
 
   // Scams
   { phrase: 'send otp', category: 'scams', language: 'en', severity: 'strike', active: true },
   { phrase: 'double your money', category: 'scams', language: 'en', severity: 'strike', active: true },
   { phrase: 'fake visa', category: 'scams', language: 'en', severity: 'severe', active: true },
-  { phrase: 'വ്യാജ വിസ', category: 'scams', language: 'ml', severity: 'severe', active: true },
 
   // Abuse
   { phrase: 'myre', category: 'abuse', language: 'manglish', severity: 'strike', active: true },
   { phrase: 'poori', category: 'abuse', language: 'manglish', severity: 'strike', active: true },
   { phrase: 'thendi', category: 'abuse', language: 'manglish', severity: 'strike', active: true },
-  { phrase: 'പട്ടി', category: 'abuse', language: 'ml', severity: 'strike', active: true },
 ];
 
 export interface ModerationMatchResult {
@@ -169,9 +161,9 @@ export function isLifetimeGroupMute(
   return !user.groupMutedUntil || user.groupMutedUntil <= 0;
 }
 
-export function formatMuteUntil(mutedUntil?: number, lang: 'ml' | 'en' = 'ml'): string {
+export function formatMuteUntil(mutedUntil?: number, _lang: 'ml' | 'en' = 'en'): string {
   if (!mutedUntil || mutedUntil <= 0) return '';
-  return new Intl.DateTimeFormat(lang === 'ml' ? 'ml-IN' : 'en-GB', {
+  return new Intl.DateTimeFormat('en-GB', {
     day: 'numeric',
     month: 'short',
     hour: '2-digit',

@@ -18,6 +18,7 @@ import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { PostCard } from '../components/PostCard';
 import { ReportModal } from '../components/ReportModal';
+import { CircleLoader } from '../components/CircleLoader';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import type { Post } from '../types';
 
@@ -107,7 +108,9 @@ export const SavedPostsPage: React.FC = () => {
       </div>
 
       {loading ? (
-        <div className="p-8 text-center text-sm text-[#5C6963]">{t('common.loading')}</div>
+        <div className="p-10 flex items-center justify-center">
+          <CircleLoader size="md" />
+        </div>
       ) : posts.length === 0 ? (
         <div className="bg-white border border-[#E4E8E5] rounded-2xl p-8 text-center text-sm text-[#5C6963]">
           {t('feed.noPosts')}

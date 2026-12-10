@@ -234,13 +234,22 @@ service cloud.firestore {
 
     function isValidChatMessage(data) {
       return data.keys().hasAll(['senderId', 'text', 'isFlagged', 'createdAt']) &&
-        data.keys().hasOnly(['senderId', 'senderName', 'senderNumericId', 'senderAvatar', 'senderLevel', 'text', 'deletedFor', 'isFlagged', 'createdAt']) &&
+        data.keys().hasOnly(['senderId', 'senderName', 'senderNumericId', 'senderAvatar', 'senderLevel', 'text', 'replyTo', 'deletedFor', 'isFlagged', 'createdAt']) &&
         data.senderId is string && isValidId(data.senderId) &&
         (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 80)) &&
         (!('senderNumericId' in data) || (data.senderNumericId is string && data.senderNumericId.size() <= 5)) &&
         (!('senderAvatar' in data) || (data.senderAvatar is string && data.senderAvatar.size() <= 500)) &&
         (!('senderLevel' in data) || (data.senderLevel is number)) &&
         data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
+        (!('replyTo' in data) || (
+          data.replyTo is map &&
+          data.replyTo.keys().hasAll(['messageId', 'senderId', 'senderName', 'text']) &&
+          data.replyTo.keys().hasOnly(['messageId', 'senderId', 'senderName', 'text']) &&
+          data.replyTo.messageId is string && isValidId(data.replyTo.messageId) &&
+          data.replyTo.senderId is string && isValidId(data.replyTo.senderId) &&
+          data.replyTo.senderName is string && data.replyTo.senderName.size() >= 1 && data.replyTo.senderName.size() <= 80 &&
+          data.replyTo.text is string && data.replyTo.text.size() >= 1 && data.replyTo.text.size() <= 300
+        )) &&
         (!('deletedFor' in data) || (data.deletedFor is list && data.deletedFor.size() <= 2 && (data.deletedFor.size() == 0 || data.deletedFor[0] is string))) &&
         data.isFlagged is bool;
     }
@@ -370,6 +379,7 @@ service cloud.firestore {
         incoming().keys().hasOnly(['uid', 'createdAt']) &&
         incoming().uid == request.auth.uid &&
         incoming().createdAt == request.time;
+      allow delete: if isValidId(code) && isAdmin();
     }
 
     match /postIdRegistry/{code} {
@@ -443,12 +453,12 @@ service cloud.firestore {
 
       // Saved Posts Subcollection
       match /savedPosts/{postId} {
-        allow get, list: if isOwner(uid);
+        allow get, list: if isOwner(uid) || isAdmin();
         allow create: if isValidId(postId) && isOwner(uid) && isVerified() &&
           isValidSavedPost(incoming()) &&
           incoming().postId == postId &&
           incoming().savedAt == request.time;
-        allow delete: if isValidId(postId) && isOwner(uid);
+        allow delete: if isValidId(postId) && (isOwner(uid) || isAdmin());
       }
 
       // Followers Subcollection

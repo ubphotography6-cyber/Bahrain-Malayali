@@ -45,8 +45,10 @@ import {
   isUserCurrentlyMutedInGroup,
 } from '../utils/moderation';
 import { compressImageUnder90KB } from '../utils/imageCompression';
-import { isCloudinaryConfigured, uploadImageToCloudinary } from '../utils/cloudinary';
+import { checkCloudinaryAvailability, uploadImageToCloudinary } from '../utils/cloudinary';
+import { cleanupInactiveUsersClient } from '../utils/inactiveCleanup';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
+import { CircleLoader } from '../components/CircleLoader';
 import type {
   Announcement,
   CategoryItem,
@@ -70,7 +72,7 @@ type AdminTab =
   | 'groupChat';
 
 export const AdminPage: React.FC = () => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const {
     firebaseUser,
     isAdmin,
@@ -80,7 +82,6 @@ export const AdminPage: React.FC = () => {
     moderationSettings,
     branding,
   } = useAuth();
-  const lang = i18n.language === 'en' ? 'en' : 'ml';
 
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [stats, setStats] = useState({
@@ -119,10 +120,10 @@ export const AdminPage: React.FC = () => {
   const [newKeyword, setNewKeyword] = useState({
     phrase: '',
     category: 'illegal_deals' as KeywordItem['category'],
-    language: 'ml' as KeywordItem['language'],
+    language: 'en' as KeywordItem['language'],
     severity: 'severe' as KeywordItem['severity'],
   });
-  const [newCategory, setNewCategory] = useState({ id: '', ml: '', en: '', isJob: false, order: 10 });
+  const [newCategory, setNewCategory] = useState({ id: '', en: '', isJob: false, order: 10 });
   const [newAnnouncement, setNewAnnouncement] = useState({ title: '', message: '' });
   const [xpForm, setXpForm] = useState<{
     xpPost: number | '';
@@ -141,6 +142,7 @@ export const AdminPage: React.FC = () => {
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [savingBranding, setSavingBranding] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [cleaningInactive, setCleaningInactive] = useState(false);
   const [settingsFeedback, setSettingsFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -410,7 +412,7 @@ export const AdminPage: React.FC = () => {
     if (action === 'warn' && report.targetOwnerId) {
       await addDoc(collection(db, 'users', report.targetOwnerId, 'notifications'), {
         uid: report.targetOwnerId,
-        title: 'Community Warning / മുന്നറിയിപ്പ്',
+        title: 'Community Warning',
         body: `Your reported content (${report.reason}) received an admin warning.`,
         read: false,
         createdAt: serverTimestamp(),
@@ -455,16 +457,18 @@ export const AdminPage: React.FC = () => {
 
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCategory.id.trim() || !newCategory.ml.trim() || !newCategory.en.trim()) return;
+    if (!newCategory.id.trim() || !newCategory.en.trim()) return;
     const id = newCategory.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    if (!id) return;
+    const labelEn = newCategory.en.trim();
     await setDoc(doc(db, 'categories', id), {
-      ml: newCategory.ml.trim(),
-      en: newCategory.en.trim(),
+      ml: labelEn,
+      en: labelEn,
       isJob: newCategory.isJob,
       active: true,
       order: Number(newCategory.order) || 10,
     });
-    setNewCategory({ id: '', ml: '', en: '', isJob: false, order: 10 });
+    setNewCategory({ id: '', en: '', isJob: false, order: 10 });
     setStatusMsg('Category saved.');
   };
 
@@ -526,7 +530,8 @@ export const AdminPage: React.FC = () => {
         maxDimension: 320,
         maxBytes: 55 * 1024,
       });
-      if (isCloudinaryConfigured()) {
+      const canUseCloudinary = await checkCloudinaryAvailability();
+      if (canUseCloudinary) {
         const uploaded = await uploadImageToCloudinary(
           compressed.file,
           'bahrain_malayali/branding'
@@ -638,6 +643,26 @@ export const AdminPage: React.FC = () => {
     setStatusMsg('All chat messages cleared.');
   };
 
+  const handleManualCleanupInactiveUsers = async () => {
+    setCleaningInactive(true);
+    try {
+      const removed = await cleanupInactiveUsersClient({
+        currentUid: firebaseUser?.uid,
+        maxDeletes: 50,
+      });
+      if (removed > 0) {
+        const uSnap = await getDocs(query(collection(db, 'users'), limit(200)));
+        setUsers(uSnap.docs.map((d) => d.data() as UserProfile));
+        setStats((prev) => ({ ...prev, users: Math.max(0, prev.users - removed) }));
+      }
+      setStatusMsg(t('admin.inactiveUsersPurged', { count: removed }));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'users');
+    } finally {
+      setCleaningInactive(false);
+    }
+  };
+
   const filteredUsers = users.filter((u) => {
     if (userFilter === 'active' && u.isBanned) return false;
     if (userFilter === 'banned' && !u.isBanned) return false;
@@ -668,19 +693,19 @@ export const AdminPage: React.FC = () => {
   ];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0 w-full">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-bold text-[#111916]">{t('admin.title')}</h1>
         {statusMsg && (
           <div className="px-3.5 py-2 rounded-xl bg-[#ECFDF5] text-[#0B5D46] text-xs font-medium flex items-center gap-1.5">
-            <CheckCircle2 className="w-4 h-4" />
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{statusMsg}</span>
           </div>
         )}
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-1">
         {tabs.map((item) => (
           <button
             key={item.id}
@@ -791,7 +816,7 @@ export const AdminPage: React.FC = () => {
                   </p>
                   <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#D4DCD7] bg-white text-xs font-semibold text-[#111916] hover:bg-[#F7F8F6] cursor-pointer min-h-[38px]">
                     <ImagePlus className="w-4 h-4 text-[#0B5D46]" />
-                    <span>{uploadingLogo ? t('common.loading') : t('admin.uploadLogo')}</span>
+                    <span>{uploadingLogo ? <CircleLoader size="xs" /> : t('admin.uploadLogo')}</span>
                     <input
                       type="file"
                       accept="image/*"
@@ -816,7 +841,7 @@ export const AdminPage: React.FC = () => {
                     value={siteNameInput}
                     onChange={(e) => setSiteNameInput(e.target.value)}
                     placeholder={DEFAULT_SITE_NAME}
-                    className="w-full rounded-xl border border-[#D4DCD7] px-3.5 py-2.5 text-sm min-h-[42px]"
+                    className="w-full rounded-xl border border-[#D4DCD7] px-3.5 py-2.5 text-base sm:text-sm min-h-[42px]"
                   />
                 </div>
                 <div>
@@ -832,7 +857,7 @@ export const AdminPage: React.FC = () => {
                       setLogoPublicId('');
                     }}
                     placeholder="/assets/..."
-                    className="w-full rounded-xl border border-[#D4DCD7] px-3.5 py-2.5 text-sm min-h-[42px]"
+                    className="w-full rounded-xl border border-[#D4DCD7] px-3.5 py-2.5 text-base sm:text-sm min-h-[42px]"
                   />
                 </div>
               </div>
@@ -840,28 +865,39 @@ export const AdminPage: React.FC = () => {
               <button
                 type="submit"
                 disabled={savingBranding || uploadingLogo}
-                className="px-4 py-2.5 rounded-xl bg-[#0B5D46] text-white text-xs font-semibold hover:bg-[#094B38] disabled:opacity-50 min-h-[42px]"
+                className="px-4 py-2.5 rounded-xl bg-[#0B5D46] text-white text-xs font-semibold hover:bg-[#094B38] disabled:opacity-50 min-h-[42px] inline-flex items-center justify-center"
               >
-                {savingBranding ? t('common.loading') : t('admin.saveBranding')}
+                {savingBranding ? <CircleLoader size="xs" tone="light" /> : t('admin.saveBranding')}
               </button>
             </form>
           </div>
 
-          <div className="bg-white border border-[#E4E8E5] rounded-2xl p-5 flex flex-wrap gap-3">
-            <button
-              type="button"
-              onClick={handleManualCleanupPosts}
-              className="px-4 py-2.5 rounded-xl border border-[#D4DCD7] text-xs font-semibold text-[#111916] hover:bg-[#F7F8F6] min-h-[42px]"
-            >
-              {t('admin.manualCleanupPosts')}
-            </button>
-            <button
-              type="button"
-              onClick={handleManualCleanupChats}
-              className="px-4 py-2.5 rounded-xl bg-[#B91C1C] text-white text-xs font-semibold hover:bg-[#991B1B] min-h-[42px]"
-            >
-              {t('admin.manualCleanupChats')}
-            </button>
+          <div className="bg-white border border-[#E4E8E5] rounded-2xl p-5 space-y-3">
+            <p className="text-xs text-[#5C6963]">{t('admin.inactiveAutoCleanupDesc')}</p>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={handleManualCleanupPosts}
+                className="px-4 py-2.5 rounded-xl border border-[#D4DCD7] text-xs font-semibold text-[#111916] hover:bg-[#F7F8F6] min-h-[42px]"
+              >
+                {t('admin.manualCleanupPosts')}
+              </button>
+              <button
+                type="button"
+                disabled={cleaningInactive}
+                onClick={handleManualCleanupInactiveUsers}
+                className="px-4 py-2.5 rounded-xl border border-[#D4DCD7] text-xs font-semibold text-[#111916] hover:bg-[#F7F8F6] disabled:opacity-50 min-h-[42px] inline-flex items-center justify-center"
+              >
+                {cleaningInactive ? <CircleLoader size="xs" /> : t('admin.manualCleanupInactiveUsers')}
+              </button>
+              <button
+                type="button"
+                onClick={handleManualCleanupChats}
+                className="px-4 py-2.5 rounded-xl bg-[#B91C1C] text-white text-xs font-semibold hover:bg-[#991B1B] min-h-[42px]"
+              >
+                {t('admin.manualCleanupChats')}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1041,9 +1077,9 @@ export const AdminPage: React.FC = () => {
                 type="button"
                 disabled={banSubmitting}
                 onClick={() => void executeBanUpdate(banModalUser, true, banReasonInput)}
-                className="px-4 py-2 rounded-xl bg-[#B91C1C] text-white text-xs font-semibold hover:bg-[#991B1B] disabled:opacity-50 min-h-[40px]"
+                className="px-4 py-2 rounded-xl bg-[#B91C1C] text-white text-xs font-semibold hover:bg-[#991B1B] disabled:opacity-50 min-h-[40px] inline-flex items-center justify-center"
               >
-                {banSubmitting ? t('common.loading') : t('admin.confirmBan')}
+                {banSubmitting ? <CircleLoader size="xs" tone="light" /> : t('admin.confirmBan')}
               </button>
             </div>
           </div>
@@ -1255,8 +1291,6 @@ export const AdminPage: React.FC = () => {
                 }
                 className="rounded-xl border border-[#D4DCD7] px-2.5 py-2 text-xs min-h-[40px]"
               >
-                <option value="ml">Malayalam</option>
-                <option value="manglish">Manglish</option>
                 <option value="en">English</option>
               </select>
               <button
@@ -1311,7 +1345,7 @@ export const AdminPage: React.FC = () => {
         <div className="space-y-5">
           <div className="bg-white border border-[#E4E8E5] rounded-2xl p-5 space-y-4">
             <h2 className="text-sm font-bold text-[#111916]">Categories Manager</h2>
-            <form onSubmit={handleAddCategory} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+            <form onSubmit={handleAddCategory} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
               <input
                 type="text"
                 required
@@ -1323,15 +1357,7 @@ export const AdminPage: React.FC = () => {
               <input
                 type="text"
                 required
-                placeholder="Malayalam label"
-                value={newCategory.ml}
-                onChange={(e) => setNewCategory({ ...newCategory, ml: e.target.value })}
-                className="rounded-xl border border-[#D4DCD7] px-3 py-2 text-xs min-h-[40px]"
-              />
-              <input
-                type="text"
-                required
-                placeholder="English label"
+                placeholder="Category name (English)"
                 value={newCategory.en}
                 onChange={(e) => setNewCategory({ ...newCategory, en: e.target.value })}
                 className="rounded-xl border border-[#D4DCD7] px-3 py-2 text-xs min-h-[40px]"
@@ -1356,7 +1382,7 @@ export const AdminPage: React.FC = () => {
               {categories.map((cat: CategoryItem) => (
                 <div key={cat.id} className="py-2 flex items-center justify-between text-xs">
                   <span>
-                    <strong>{lang === 'en' ? cat.en : cat.ml}</strong> ({cat.id}) {cat.isJob ? '· Job' : ''}
+                    <strong>{cat.en}</strong> ({cat.id}) {cat.isJob ? '· Job' : ''}
                   </span>
                   <button
                     type="button"
@@ -1436,9 +1462,9 @@ export const AdminPage: React.FC = () => {
               type="button"
               disabled={savingSettings}
               onClick={handleSaveSettings}
-              className="px-4 py-2 rounded-xl bg-[#0B5D46] text-white text-xs font-semibold hover:bg-[#094B38] disabled:opacity-50 min-h-[40px]"
+              className="px-4 py-2 rounded-xl bg-[#0B5D46] text-white text-xs font-semibold hover:bg-[#094B38] disabled:opacity-50 min-h-[40px] inline-flex items-center justify-center"
             >
-              {savingSettings ? t('common.loading') : t('common.save')}
+              {savingSettings ? <CircleLoader size="xs" tone="light" /> : t('common.save')}
             </button>
             {settingsFeedback && (
               <p
@@ -1525,7 +1551,7 @@ export const AdminPage: React.FC = () => {
           }
           return (
             <span className="px-2 py-0.5 rounded-full bg-[#FEFCE8] text-[#92400E] text-[10px] font-semibold">
-              {t('admin.mutedUntilBadge', { until: formatMuteUntil(u.groupMutedUntil, lang) })}
+              {t('admin.mutedUntilBadge', { until: formatMuteUntil(u.groupMutedUntil) })}
             </span>
           );
         };
@@ -1714,9 +1740,9 @@ export const AdminPage: React.FC = () => {
                 type="button"
                 disabled={muteSubmitting}
                 onClick={() => void executeGroupMute(muteModalUser, muteDurationChoice)}
-                className="px-4 py-2 rounded-xl bg-[#B91C1C] text-white text-xs font-semibold hover:bg-[#991B1B] disabled:opacity-50 min-h-[40px]"
+                className="px-4 py-2 rounded-xl bg-[#B91C1C] text-white text-xs font-semibold hover:bg-[#991B1B] disabled:opacity-50 min-h-[40px] inline-flex items-center justify-center"
               >
-                {muteSubmitting ? t('common.loading') : t('admin.confirmMute')}
+                {muteSubmitting ? <CircleLoader size="xs" tone="light" /> : t('admin.confirmMute')}
               </button>
             </div>
           </div>

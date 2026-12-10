@@ -1,6 +1,5 @@
 {
   "appName": "Bahrain Malayali",
-  "appNameMl": "ബഹ്‌റൈൻ മലയാളി",
   "tagline": "United community hub for Malayalis in Bahrain",
   "common": {
     "loading": "Loading...",
@@ -77,7 +76,7 @@
     "refreshVerification": "I've verified — Refresh",
     "emailNotVerifiedYet": "Email is not verified yet. Please check your inbox or spam folder.",
     "bannedTitle": "Account Suspended",
-    "bannedMessage": "നിങ്ങളുടെ അക്കൗണ്ട് സസ്‌പെൻഡ് ചെയ്തിരിക്കുന്നു. / Your account has been suspended for violating community guidelines.",
+    "bannedMessage": "Your account has been suspended for violating community guidelines.",
     "reasonLabel": "Reason",
     "authErrorInvalid": "Invalid email or password.",
     "authErrorEmailInUse": "This email is already registered.",
@@ -181,6 +180,10 @@
     "flaggedWarning": "Message flagged for safety review.",
     "numberOrLinkAdminOnly": "Only admins can send numbers or links in chat.",
     "noNumberOrLinkHint": "Only admins can share phone numbers or links in chat.",
+    "reply": "Reply",
+    "replyingTo": "Replying to {{name}}",
+    "cancelReply": "Cancel reply",
+    "you": "You",
     "startChat": "Message",
     "unread": "Unread"
   },
@@ -218,11 +221,17 @@
     "enterCityPlaceholder": "Enter your city or town name",
     "incompleteNoticeTitle": "Complete Profile Details",
     "incompleteNoticeDesc": "Please complete your profile details (gender, district & city) to create posts or send messages.",
-    "completeNow": "Complete Profile"
+    "completeNow": "Complete Profile",
+    "changePhoto": "Change Photo",
+    "removePhoto": "Remove Photo",
+    "photoUpdated": "Profile photo updated.",
+    "photoRemoved": "Profile photo removed.",
+    "cloudinaryConfigHint": "Cloudinary is not configured yet. Add Cloudinary credentials in your environment variables to upload profile photos.",
+    "oldPhotoDeleteFailed": "New photo saved, but old photo deletion requires Cloudinary API key and secret on the server."
   },
   "settings": {
     "title": "Settings",
-    "languageSection": "Language / ഭാഷ",
+    "languageSection": "Language",
     "privacySection": "Privacy Settings",
     "accountVisibility": "Account Visibility",
     "publicAccount": "Public (Anyone can see posts)",
@@ -327,6 +336,9 @@
     "unmuteSuccess": "{{name}} unmuted in group chat.",
     "cannotMuteSelf": "You cannot mute your own admin account.",
     "settingsSaved": "XP & Auto-Ban settings saved.",
-    "settingsSaveError": "Could not save settings. Please try again."
+    "settingsSaveError": "Could not save settings. Please try again.",
+    "manualCleanupInactiveUsers": "Purge Inactive Users (> 6 Months)",
+    "inactiveUsersPurged": "Removed {{count}} inactive profile(s) (> 6 months).",
+    "inactiveAutoCleanupDesc": "Member profiles inactive for more than 6 months are automatically removed."
   }
 }

@@ -44,15 +44,14 @@ export const PostCard: React.FC<PostCardProps> = ({
   onEdit,
   compact = false,
 }) => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { firebaseUser, isAdmin, categories } = useAuth();
   const [imgIdx, setImgIdx] = useState(0);
   const [copied, setCopied] = useState(false);
 
-  const lang = i18n.language === 'en' ? 'en' : 'ml';
   const categoryObj = categories.find((c) => c.id === post.categoryId);
-  const categoryLabel = categoryObj ? (lang === 'en' ? categoryObj.en : categoryObj.ml) : post.categoryId;
-  const districtLabel = getDistrictLabel(post.district, lang);
+  const categoryLabel = categoryObj ? categoryObj.en : post.categoryId;
+  const districtLabel = getDistrictLabel(post.district);
 
   const isOwner = firebaseUser?.uid === post.authorId;
   const canEdit = isOwner || isAdmin;
@@ -79,7 +78,7 @@ export const PostCard: React.FC<PostCardProps> = ({
       typeof (post.createdAt as { toDate?: () => Date }).toDate === 'function'
         ? (post.createdAt as { toDate: () => Date }).toDate()
         : new Date(post.createdAt as Date);
-    return date.toLocaleDateString(lang === 'ml' ? 'ml-IN' : 'en-GB', {
+    return date.toLocaleDateString('en-GB', {
       day: 'numeric',
       month: 'short',
     });

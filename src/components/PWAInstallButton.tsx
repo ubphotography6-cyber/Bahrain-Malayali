@@ -297,12 +297,13 @@ export const PWAInstallBanner: React.FC = () => {
     isProfileComplete(profile) &&
     (location.pathname === '/group-chat' || /^\/chats\/.+/.test(location.pathname));
 
-  // Position cleanly above mobile bottom tab bar or chat input bar when applicable
+  // Never show inside full-height chat rooms on small screens to keep chat viewport clean
+  if (isFullHeightChat) return null;
+
+  // Position cleanly above mobile bottom tab bar with safe-area padding
   const positionClass = isLoggedInShell
-    ? isFullHeightChat
-      ? 'bottom-[74px] md:bottom-5 left-3 right-3 md:left-auto md:right-6 md:w-[390px]'
-      : 'bottom-[74px] md:bottom-5 left-3 right-3 md:left-auto md:right-6 md:w-[390px]'
-    : 'bottom-4 left-3 right-3 md:left-auto md:right-6 md:w-[390px]';
+    ? 'bottom-[calc(4.65rem+env(safe-area-inset-bottom,0px))] md:bottom-5 left-3 right-3 md:left-auto md:right-6 md:w-[390px]'
+    : 'bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-3 right-3 md:left-auto md:right-6 md:w-[390px]';
 
   const handleInstallClick = async () => {
     if (isInstallable) {

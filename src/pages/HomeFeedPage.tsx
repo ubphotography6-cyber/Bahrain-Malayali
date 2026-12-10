@@ -24,6 +24,7 @@ import { useAuth } from '../context/AuthContext';
 import { isProfileComplete } from '../components/CompleteProfileForm';
 import { PostCard } from '../components/PostCard';
 import { ReportModal } from '../components/ReportModal';
+import { CircleLoader } from '../components/CircleLoader';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import { calculateLevelFromXp } from '../utils/moderation';
 import type { Post } from '../types';
@@ -31,7 +32,7 @@ import type { Post } from '../types';
 const PAGE_SIZE = 10;
 
 export const HomeFeedPage: React.FC = () => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const {
     firebaseUser,
     profile,
@@ -58,7 +59,6 @@ export const HomeFeedPage: React.FC = () => {
   const [reportTarget, setReportTarget] = useState<Post | null>(null);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
-  const lang = i18n.language === 'en' ? 'en' : 'ml';
 
   // Load user's saved posts and approved following list once
   useEffect(() => {
@@ -260,7 +260,7 @@ export const HomeFeedPage: React.FC = () => {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-6 items-start">
       {/* Left Main Feed Column */}
-      <div className="space-y-4">
+      <div className="space-y-4 min-w-0">
         {profile && !isProfileComplete(profile) && (
           <div className="bg-white border border-[#0B5D46]/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-0.5">
@@ -281,7 +281,7 @@ export const HomeFeedPage: React.FC = () => {
         )}
 
         {/* Search Bar */}
-        <div className="bg-white border border-[#E4E8E5] rounded-2xl p-3.5 space-y-3">
+        <div className="bg-white border border-[#E4E8E5] rounded-2xl p-3 sm:p-3.5 space-y-3 min-w-0">
           <div className="relative">
             <Search className="w-4 h-4 text-[#5C6963] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -289,7 +289,7 @@ export const HomeFeedPage: React.FC = () => {
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder={t('feed.searchPlaceholder')}
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#D4DCD7] text-sm focus:outline-none focus:border-[#0B5D46] min-h-[44px]"
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#D4DCD7] text-base sm:text-sm focus:outline-none focus:border-[#0B5D46] min-h-[44px]"
             />
           </div>
 
@@ -319,7 +319,7 @@ export const HomeFeedPage: React.FC = () => {
                       : 'bg-[#F7F8F6] text-[#5C6963] hover:text-[#111916]'
                   }`}
                 >
-                  {lang === 'en' ? cat.en : cat.ml}
+                  {cat.en}
                 </button>
               ))}
           </div>
@@ -327,10 +327,8 @@ export const HomeFeedPage: React.FC = () => {
 
         {/* Posts List */}
         {loading ? (
-          <div className="space-y-4">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="bg-white border border-[#E4E8E5] rounded-2xl p-4 h-48 animate-pulse" />
-            ))}
+          <div className="bg-white border border-[#E4E8E5] rounded-2xl p-10 flex items-center justify-center">
+            <CircleLoader size="md" />
           </div>
         ) : visiblePosts.length === 0 ? (
           <div className="bg-white border border-[#E4E8E5] rounded-2xl p-8 text-center space-y-4">
@@ -363,7 +361,7 @@ export const HomeFeedPage: React.FC = () => {
 
             <div ref={sentinelRef} className="py-4 text-center">
               {loadingMore && (
-                <span className="text-xs text-[#5C6963]">{t('common.loading')}</span>
+                <CircleLoader size="sm" />
               )}
               {!loadingMore && hasMore && (
                 <button
@@ -406,8 +404,8 @@ export const HomeFeedPage: React.FC = () => {
                   {profile.district && profile.district !== 'private'
                     ? ` · ${
                         profile.city
-                          ? `${getCityLabel(profile.city, profile.district, lang)}, ${getDistrictLabel(profile.district, lang)}`
-                          : getDistrictLabel(profile.district, lang)
+                          ? `${getCityLabel(profile.city, profile.district)}, ${getDistrictLabel(profile.district)}`
+                          : getDistrictLabel(profile.district)
                       }`
                     : ''}
                 </p>
@@ -417,7 +415,7 @@ export const HomeFeedPage: React.FC = () => {
             <div className="pt-3 border-t border-[#F1F4F2] space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-[#0B5D46]">
-                  Lv{levelInfo.level} · {lang === 'en' ? levelInfo.en : levelInfo.ml}
+                  Lv{levelInfo.level} · {levelInfo.en}
                 </span>
                 <span className="font-mono-tabular text-[#5C6963]">{profile.xp} XP</span>
               </div>
@@ -459,12 +457,10 @@ export const HomeFeedPage: React.FC = () => {
           />
           <div className="p-4 space-y-1.5">
             <h4 className="text-sm font-semibold text-[#111916]">
-              {lang === 'en' ? 'Safe & United Community' : 'സുരക്ഷിതവും സ്നേഹപൂർണ്ണവുമായ കൂട്ടായ്മ'}
+              Safe &amp; United Community
             </h4>
             <p className="text-xs text-[#5C6963] leading-relaxed">
-              {lang === 'en'
-                ? 'Chats auto-clear every 7 days. Posts archive after 30 days.'
-                : 'സ്വകാര്യതയ്ക്കായി ചാറ്റുകൾ 7 ദിവസത്തിലും പോസ്റ്റുകൾ 30 ദിവസത്തിലും സ്വയം നീക്കം ചെയ്യപ്പെടും.'}
+              Chats auto-clear every 7 days. Posts archive after 30 days.
             </p>
             <Link to="/privacy" className="inline-block text-xs font-medium text-[#0B5D46] hover:underline pt-1">
               {t('nav.privacy')}

@@ -10,9 +10,10 @@ import { useAuth } from '../context/AuthContext';
 import { allocateUniqueUserId } from '../utils/idGenerator';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { CircleLoader } from '../components/CircleLoader';
 
 export const AuthPage: React.FC = () => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { firebaseUser, profile, bannedReason, branding, refreshProfile, logout } = useAuth();
 
   const [name, setName] = useState('');
@@ -22,8 +23,6 @@ export const AuthPage: React.FC = () => {
   const [customCity, setCustomCity] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const lang = i18n.language === 'en' ? 'en' : 'ml';
 
   const mapAuthError = (err: unknown): string => {
     const code = (err as { code?: string })?.code || '';
@@ -86,7 +85,7 @@ export const AuthPage: React.FC = () => {
         hideOnlineStatus: false,
         hideContactInfo: false,
         isOnline: true,
-        language: lang,
+        language: 'en',
         isBanned: false,
         banReason: '',
         strikes: 0,
@@ -160,7 +159,7 @@ export const AuthPage: React.FC = () => {
         hideOnlineStatus: false,
         hideContactInfo: false,
         isOnline: true,
-        language: lang,
+        language: 'en',
         isBanned: false,
         banReason: '',
         strikes: 0,
@@ -188,8 +187,8 @@ export const AuthPage: React.FC = () => {
   // Banned User Gate
   if (bannedReason) {
     return (
-      <div className="min-h-screen bg-[#F7F8F6] flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-white border border-[#E4E8E5] rounded-2xl p-6 text-center space-y-4">
+      <div className="min-h-[100dvh] bg-[#F7F8F6] flex items-center justify-center p-3 sm:p-4 pb-safe">
+        <div className="max-w-md w-full bg-white border border-[#E4E8E5] rounded-2xl p-5 sm:p-6 text-center space-y-4">
           <div className="w-12 h-12 rounded-2xl bg-[#FEF2F2] text-[#B91C1C] flex items-center justify-center mx-auto">
             <ShieldAlert className="w-6 h-6" />
           </div>
@@ -208,8 +207,8 @@ export const AuthPage: React.FC = () => {
   if (firebaseUser && firebaseUser.emailVerified && !profile) {
     const citiesForDist = getCitiesForDistrict(district);
     return (
-      <div className="min-h-screen bg-[#F7F8F6] flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-white border border-[#E4E8E5] rounded-2xl p-6 space-y-5">
+      <div className="min-h-[100dvh] bg-[#F7F8F6] flex items-center justify-center p-3 sm:p-4 pb-safe">
+        <div className="max-w-md w-full bg-white border border-[#E4E8E5] rounded-2xl p-4 sm:p-6 space-y-5">
           <div className="flex items-center gap-2.5">
             <img
               src={branding.logoUrl}
@@ -254,7 +253,7 @@ export const AuthPage: React.FC = () => {
                 value={name || firebaseUser.displayName || ''}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={t('auth.namePlaceholder')}
-                className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-sm min-h-[44px]"
+                className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-base sm:text-sm min-h-[44px]"
               />
             </div>
 
@@ -266,7 +265,7 @@ export const AuthPage: React.FC = () => {
                 required
                 value={gender}
                 onChange={(e) => setGender(e.target.value as 'male' | 'female' | 'other' | '')}
-                className="w-full rounded-xl border border-[#D4DCD7] bg-white px-3.5 py-2.5 text-sm min-h-[44px]"
+                className="w-full rounded-xl border border-[#D4DCD7] bg-white px-3.5 py-2.5 text-base sm:text-sm min-h-[44px]"
               >
                 <option value="">{t('profile.selectGender')}</option>
                 <option value="male">{t('profile.male')}</option>
@@ -287,11 +286,11 @@ export const AuthPage: React.FC = () => {
                   setCityChoice('');
                   setCustomCity('');
                 }}
-                className="w-full rounded-xl border border-[#D4DCD7] bg-white px-3.5 py-2.5 text-sm min-h-[44px]"
+                className="w-full rounded-xl border border-[#D4DCD7] bg-white px-3.5 py-2.5 text-base sm:text-sm min-h-[44px]"
               >
                 {KERALA_DISTRICTS.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {lang === 'en' ? d.en : d.ml}
+                    {d.en}
                   </option>
                 ))}
               </select>
@@ -305,12 +304,12 @@ export const AuthPage: React.FC = () => {
                 required
                 value={cityChoice}
                 onChange={(e) => setCityChoice(e.target.value)}
-                className="w-full rounded-xl border border-[#D4DCD7] bg-white px-3.5 py-2.5 text-sm min-h-[44px]"
+                className="w-full rounded-xl border border-[#D4DCD7] bg-white px-3.5 py-2.5 text-base sm:text-sm min-h-[44px]"
               >
                 <option value="">{t('profile.selectCity')}</option>
                 {citiesForDist.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {lang === 'en' ? c.en : c.ml}
+                    {c.en}
                   </option>
                 ))}
                 <option value="__other__">{t('profile.otherCity')}</option>
@@ -326,7 +325,7 @@ export const AuthPage: React.FC = () => {
                   value={customCity}
                   onChange={(e) => setCustomCity(e.target.value)}
                   placeholder={t('profile.enterCityPlaceholder')}
-                  className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-sm min-h-[44px]"
+                  className="w-full rounded-xl border border-[#D4DCD7] px-4 py-2.5 text-base sm:text-sm min-h-[44px]"
                 />
               </div>
             )}
@@ -336,7 +335,7 @@ export const AuthPage: React.FC = () => {
               disabled={loading}
               className="w-full py-3 rounded-xl bg-[#0B5D46] text-white text-sm font-semibold hover:bg-[#094B38] disabled:opacity-50 min-h-[48px]"
             >
-              {loading ? t('common.loading') : t('auth.saveAndContinue')}
+              {loading ? <CircleLoader size="sm" tone="light" /> : t('auth.saveAndContinue')}
             </button>
             <button
               type="button"
@@ -352,50 +351,52 @@ export const AuthPage: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-[#F7F8F6] flex flex-col">
+    <div className="min-h-[100dvh] w-full max-w-full overflow-x-clip bg-[#F7F8F6] flex flex-col pb-safe">
       {/* Compact Top Bar */}
-      <header className="bg-white border-b border-[#E4E8E5] h-16 px-4 md:px-8 flex items-center justify-between">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <img
-            src={branding.logoUrl}
-            alt={branding.siteName}
-            referrerPolicy="no-referrer"
-            className="w-9 h-9 rounded-full object-cover border border-[#E4E8E5] bg-white shrink-0"
-          />
-          <span className="text-lg font-bold text-[#0B5D46] whitespace-nowrap truncate">
-            {branding.siteName}
-          </span>
-        </div>
-        <div className="flex items-center gap-3 shrink-0">
-          <PWAInstallButton compact />
+      <header className="bg-white border-b border-[#E4E8E5] pt-safe">
+        <div className="h-14 sm:h-16 px-3 sm:px-4 md:px-8 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+            <img
+              src={branding.logoUrl}
+              alt={branding.siteName}
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover border border-[#E4E8E5] bg-white shrink-0"
+            />
+            <span className="text-base sm:text-lg font-bold text-[#0B5D46] whitespace-nowrap truncate">
+              {branding.siteName}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <PWAInstallButton compact />
+          </div>
         </div>
       </header>
 
       {/* Main Split Hero + Google Sign-In Card */}
-      <div className="flex-1 max-w-6xl w-full mx-auto px-4 md:px-6 py-6 md:py-10 grid grid-cols-1 lg:grid-cols-2 gap-8 items-stretch">
-        {/* Left: Malayalam-themed Bahrain Cultural Visual */}
-        <div className="relative rounded-3xl overflow-hidden min-h-[260px] lg:min-h-[540px] border border-[#E4E8E5] bg-[#0B5D46]">
+      <div className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-4 md:px-6 py-4 sm:py-6 md:py-10 grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-8 items-stretch">
+        {/* Left: Bahrain Community Cultural Visual */}
+        <div className="relative rounded-2xl sm:rounded-3xl overflow-hidden min-h-[200px] sm:min-h-[260px] lg:min-h-[540px] border border-[#E4E8E5] bg-[#0B5D46]">
           <img
             src="/src/assets/images/hero_bahrain_kerala_1796799011134.jpg"
             alt={branding.siteName}
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex flex-col justify-end p-6 md:p-8 text-white">
+          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex flex-col justify-end p-5 sm:p-6 md:p-8 text-white">
             <p className="text-xs font-medium tracking-wide text-[#F6C86E]">
-              {t('appNameMl')} · {branding.siteName}
+              {branding.siteName}
             </p>
-            <h1 className="mt-2 text-2xl md:text-4xl font-bold leading-tight text-balance">
+            <h1 className="mt-1.5 sm:mt-2 text-xl sm:text-2xl md:text-4xl font-bold leading-tight text-balance">
               {t('tagline')}
             </h1>
-            <p className="mt-3 text-sm text-white/85 max-w-md leading-relaxed">
-              ജോലി അവസരങ്ങൾ, സഹായം, പരിപാടികൾ, സുരക്ഷിത ചാറ്റുകൾ — ബഹ്‌റൈനിലെ ഓരോ മലയാളിയുടെയും വിശ്വസ്ത കൂട്ടായ്മ.
+            <p className="mt-2 sm:mt-3 text-xs sm:text-sm text-white/85 max-w-md leading-relaxed">
+              Job opportunities, community support, local events, and safe chats — a trusted network for Malayalis in Bahrain.
             </p>
           </div>
         </div>
 
         {/* Right: Google Auth Card */}
-        <div className="bg-white border border-[#E4E8E5] rounded-3xl p-6 md:p-10 flex flex-col justify-center space-y-6">
+        <div className="bg-white border border-[#E4E8E5] rounded-2xl sm:rounded-3xl p-5 sm:p-6 md:p-10 flex flex-col justify-center space-y-5 sm:space-y-6">
           <div>
             <div className="flex items-center gap-3 mb-3">
               <img
@@ -406,7 +407,7 @@ export const AuthPage: React.FC = () => {
               />
               <div>
                 <p className="text-xs font-semibold text-[#0B5D46] tracking-wide">
-                  {t('appNameMl')} · {branding.siteName}
+                  {branding.siteName}
                 </p>
                 <h2 className="mt-0.5 text-2xl md:text-3xl font-bold text-[#111916]">
                   {t('auth.loginTitle')}
@@ -449,7 +450,7 @@ export const AuthPage: React.FC = () => {
                 d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
               />
             </svg>
-            <span>{loading ? t('common.loading') : t('auth.continueWithGoogle')}</span>
+            <span>{loading ? <CircleLoader size="sm" /> : t('auth.continueWithGoogle')}</span>
           </button>
 
           {firebaseUser && !firebaseUser.emailVerified && (

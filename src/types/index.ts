@@ -122,6 +122,13 @@ export interface GroupReceipt {
   updatedAt?: Timestamp | Date | null;
 }
 
+export interface ChatReplyRef {
+  messageId: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+}
+
 export interface ChatMessage {
   id: string;
   senderId: string;
@@ -130,6 +137,7 @@ export interface ChatMessage {
   senderAvatar?: string;
   senderLevel?: number;
   text: string;
+  replyTo?: ChatReplyRef | null;
   deletedFor?: string[];
   isFlagged: boolean;
   createdAt?: Timestamp | Date | null;

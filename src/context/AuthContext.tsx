@@ -31,7 +31,9 @@ import {
   checkClientRateLimit,
   DEFAULT_GAMIFICATION_SETTINGS,
 } from '../utils/moderation';
+import { cleanupInactiveUsersClient } from '../utils/inactiveCleanup';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
+import { syncPwaBrandingAssets } from '../utils/pwaBranding';
 import { toMillis } from '../components/MessageTicks';
 import type {
   Announcement,
@@ -50,6 +52,7 @@ interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
   profile: UserProfile | null;
   authReady: boolean;
+  profileLoaded: boolean;
   isAdmin: boolean;
   bannedReason: string | null;
   categories: CategoryItem[];
@@ -94,6 +97,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [rawPublicProfile, setRawPublicProfile] = useState<UserProfile | null>(null);
   const [userPrivateLoc, setUserPrivateLoc] = useState<{ district: string; city: string } | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [profileLoaded, setProfileLoaded] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [bannedReason, setBannedReason] = useState<string | null>(null);
   const [categories, setCategories] = useState<CategoryItem[]>(DEFAULT_CATEGORIES);
@@ -162,12 +166,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshProfile = useCallback(async () => {
     const user = auth.currentUser;
     if (!user) return;
-    await user.reload();
-    setFirebaseUser(auth.currentUser);
-    await checkAdminStatus(user);
+    await user.reload().catch(() => {});
+    const currentUser = auth.currentUser || user;
+    setFirebaseUser(currentUser);
+    await checkAdminStatus(currentUser);
     const [snap, privSnap] = await Promise.all([
-      getDoc(doc(db, 'users', user.uid)),
-      getDoc(doc(db, 'userPrivate', user.uid)).catch(() => null),
+      getDoc(doc(db, 'users', currentUser.uid)),
+      getDoc(doc(db, 'userPrivate', currentUser.uid)).catch(() => null),
     ]);
     if (snap.exists()) {
       const base = snap.data() as UserProfile;
@@ -181,7 +186,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : null
       );
       setRawPublicProfile(base);
+    } else {
+      setRawPublicProfile(null);
     }
+    setProfileLoaded(true);
   }, [checkAdminStatus]);
 
   // Listen to Firebase Auth state
@@ -204,9 +212,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setActivePrivateChatId(null);
         deliveredPrivateAckRef.current.clear();
         deliveredGroupAckMsRef.current = 0;
+        setProfileLoaded(true);
         setAuthReady(true);
         return;
       }
+      if (!user.emailVerified) {
+        setProfileLoaded(true);
+        setAuthReady(true);
+        return;
+      }
+      setProfileLoaded(false);
       const savedRead = Number(localStorage.getItem(`bm_group_last_read_${user.uid}`) || '0');
       const validRead = Number.isFinite(savedRead) && savedRead > 0 ? savedRead : 0;
       const savedDelivered = Number(localStorage.getItem(`bm_group_last_delivered_${user.uid}`) || '0');
@@ -240,18 +255,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return unsubBranding;
   }, []);
 
-  // Sync browser tab title and icon dynamically with admin branding settings
+  // Sync browser tab title, app icon, and PWA manifest dynamically with admin branding settings
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    document.title = branding.siteName;
-    const iconEl = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-    if (iconEl) {
-      iconEl.href = branding.logoUrl || '/favicon.png';
-    }
-    const appleEl = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
-    if (appleEl) {
-      appleEl.href = branding.logoUrl || '/apple-touch-icon.png';
-    }
+    void syncPwaBrandingAssets(branding);
   }, [branding]);
 
   // Live listener on current user profile + Ban Enforcement + Daily Login XP
@@ -259,12 +265,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!authReady || !firebaseUser) return;
     const uid = firebaseUser.uid;
     const userRef = doc(db, 'users', uid);
+    let publicSettled = false;
+    let privateSettled = false;
+
+    const markSettledIfReady = () => {
+      if (publicSettled && privateSettled) {
+        setProfileLoaded(true);
+      }
+    };
 
     const unsub = onSnapshot(
       userRef,
       async (snap) => {
         if (!snap.exists()) {
           setRawPublicProfile(null);
+          publicSettled = true;
+          privateSettled = true;
+          setProfileLoaded(true);
           return;
         }
         const data = snap.data() as UserProfile;
@@ -273,6 +290,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (data.isBanned) {
           setBannedReason(data.banReason || 'Community guideline violation');
           setRawPublicProfile(null);
+          publicSettled = true;
+          privateSettled = true;
+          setProfileLoaded(true);
           await signOut(auth);
           return;
         }
@@ -286,16 +306,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             city: String(priv.city || ''),
           });
         }
+        privateSettled = true;
         setRawPublicProfile(data);
+        publicSettled = true;
+        markSettledIfReady();
 
-        // Sync saved language preference
-        if (data.language && data.language !== i18n.language) {
-          i18n.changeLanguage(data.language);
-          localStorage.setItem('bm_lang', data.language);
+        // Ensure app stays in full English
+        if (i18n.language !== 'en') {
+          i18n.changeLanguage('en');
+          localStorage.setItem('bm_lang', 'en');
         }
 
-        // Daily Login XP check (at most once per calendar day)
+        // Daily Login XP check (at most once per calendar day) + keep lastSeen fresh every 30 min
         const today = new Date().toISOString().slice(0, 10);
+        const lastTouchKey = `bm_last_seen_touch_${uid}`;
+        const lastTouchMs = Number(localStorage.getItem(lastTouchKey) || '0');
+        const shouldTouchLastSeen = Date.now() - lastTouchMs > 30 * 60 * 1000;
+
         if (firebaseUser.emailVerified && data.lastDailyLogin !== today) {
           const newXp = (data.xp || 0) + (gamification.xpDailyLogin || 10);
           const { level } = calculateLevelFromXp(
@@ -303,6 +330,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             gamification.levelThresholds,
             data.level || 1
           );
+          localStorage.setItem(lastTouchKey, String(Date.now()));
           updateDoc(userRef, {
             xp: newXp,
             level,
@@ -311,10 +339,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             lastSeen: serverTimestamp(),
             updatedAt: serverTimestamp(),
           }).catch(() => {});
+        } else if (firebaseUser.emailVerified && shouldTouchLastSeen) {
+          localStorage.setItem(lastTouchKey, String(Date.now()));
+          updateDoc(userRef, {
+            isOnline: true,
+            lastSeen: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+        publicSettled = true;
+        privateSettled = true;
+        setProfileLoaded(true);
+        const code = (error as { code?: string })?.code;
+        if (code === 'permission-denied') {
+          handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+        }
       }
     );
 
@@ -330,8 +371,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else {
           setUserPrivateLoc(null);
         }
+        privateSettled = true;
+        markSettledIfReady();
       },
-      () => {}
+      () => {
+        privateSettled = true;
+        markSettledIfReady();
+      }
     );
 
     return () => {
@@ -653,6 +699,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, awardActivityXp]);
 
+  // Background auto-removal of member profiles & details inactive for > 6 months (runs every 12h when an Admin is signed in)
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified || !isAdmin) return;
+    const cleanupKey = 'bm_inactive_user_cleanup_ts';
+    const lastRun = Number(localStorage.getItem(cleanupKey) || '0');
+    if (Date.now() - lastRun < 12 * 60 * 60 * 1000) return;
+    localStorage.setItem(cleanupKey, String(Date.now()));
+    void cleanupInactiveUsersClient({ currentUid: firebaseUser.uid, maxDeletes: 20 });
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, isAdmin]);
+
   const unreadPrivateChats = useMemo(() => {
     if (!firebaseUser) return 0;
     const uid = firebaseUser.uid;
@@ -679,13 +735,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [firebaseUser, isGroupChatOpen, groupChatMsgs, blockedUserIds, blockedByUserIds, groupLastReadMs]);
 
   const switchLanguage = useCallback(
-    async (lang: LanguageCode) => {
-      await i18n.changeLanguage(lang);
-      localStorage.setItem('bm_lang', lang);
-      if (firebaseUser && profile) {
+    async (_lang: LanguageCode) => {
+      await i18n.changeLanguage('en');
+      localStorage.setItem('bm_lang', 'en');
+      if (firebaseUser && profile && profile.language !== 'en') {
         try {
           await updateDoc(doc(db, 'users', firebaseUser.uid), {
-            language: lang,
+            language: 'en',
             updatedAt: serverTimestamp(),
           });
         } catch (err) {
@@ -717,6 +773,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         firebaseUser,
         profile,
         authReady,
+        profileLoaded,
         isAdmin,
         bannedReason,
         categories,

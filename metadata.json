@@ -1,6 +1,6 @@
 {
   "name": "Bahrain Malayali",
-  "description": "ബഹ്‌റൈനിലെ മലയാളികൾക്കായുള്ള കമ്മ്യൂണിറ്റി പ്ലാറ്റ്‌ഫോം — Community platform for Malayalis in Bahrain.",
+  "description": "Community platform for Malayalis in Bahrain.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

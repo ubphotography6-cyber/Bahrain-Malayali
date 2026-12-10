@@ -70,12 +70,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   return (
     <div
       className={`${
-        isFullHeightChat ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
-      } flex flex-col bg-[#F7F8F6] text-[#111916]`}
+        isFullHeightChat ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
+      } w-full max-w-full overflow-x-clip flex flex-col bg-[#F7F8F6] text-[#111916]`}
     >
       {/* Desktop & Mobile Top Navigation */}
-      <header className="sticky top-0 z-30 h-14 md:h-16 bg-white/95 backdrop-blur-md border-b border-[#E4E8E5]">
-        <div className="max-w-6xl mx-auto h-full px-4 md:px-6 flex items-center justify-between gap-4 md:gap-8">
+      <header className="sticky top-0 z-30 pt-safe bg-white/95 backdrop-blur-md border-b border-[#E4E8E5]">
+        <div className="max-w-6xl mx-auto h-14 md:h-16 px-3 sm:px-4 md:px-6 flex items-center justify-between gap-2 sm:gap-4 md:gap-8">
           {/* Zone 1: Chat Header Name (in chat) or Brand Wordmark */}
           {isFullHeightChat && chatHeader ? (
             <div className="flex items-center gap-2.5 min-w-0 flex-1 md:flex-initial">
@@ -349,8 +349,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       <main
         className={
           isFullHeightChat
-            ? 'flex-1 min-h-0 w-full max-w-6xl mx-auto flex flex-col p-0 pb-safe md:px-6 md:py-4'
-            : 'flex-1 w-full max-w-6xl mx-auto px-4 md:px-6 py-5 pb-24 md:pb-10'
+            ? 'flex-1 min-h-0 min-w-0 w-full max-w-6xl mx-auto flex flex-col p-0 md:px-6 md:py-4'
+            : 'flex-1 min-w-0 w-full max-w-6xl mx-auto px-3 sm:px-4 md:px-6 py-4 sm:py-5 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] md:pb-10'
         }
       >
         {children}
@@ -366,7 +366,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             onClick={() => navigate('/create')}
             aria-label={t('nav.create')}
             className={`md:hidden fixed right-4 ${
-              installBannerVisible ? 'bottom-36' : 'bottom-20'
+              installBannerVisible
+                ? 'bottom-[calc(9rem+env(safe-area-inset-bottom,0px))]'
+                : 'bottom-[calc(5rem+env(safe-area-inset-bottom,0px))]'
             } z-40 w-14 h-14 rounded-2xl bg-[#0B5D46] text-white flex items-center justify-center shadow-lg shadow-[#0B5D46]/25 active:scale-95 transition-all`}
           >
             <Plus className="w-6 h-6" />
@@ -376,7 +378,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       {/* Mobile Bottom Tab Bar (Thumb Zone) - Hidden inside Chat Rooms */}
       {!isFullHeightChat && (
         <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E4E8E5] pb-safe">
-          <div className="grid grid-cols-5 h-16 items-center">
+          <div className="grid grid-cols-5 h-16 items-center px-1">
             <Link
               to="/"
               className={`flex flex-col items-center justify-center min-h-[44px] ${

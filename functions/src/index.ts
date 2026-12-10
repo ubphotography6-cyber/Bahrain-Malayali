@@ -25,12 +25,8 @@ const FALLBACK_KEYWORDS: KeywordDoc[] = [
   { phrase: 'paid sex', category: 'sexual_contact', severity: 'severe', active: true },
   { phrase: 'escort service', category: 'sexual_contact', severity: 'severe', active: true },
   { phrase: 'call girl', category: 'sexual_contact', severity: 'severe', active: true },
-  { phrase: 'സെക്സ്', category: 'sexual_contact', severity: 'severe', active: true },
-  { phrase: 'കമ്പി', category: 'sexual_contact', severity: 'severe', active: true },
   { phrase: 'ganja', category: 'illegal_deals', severity: 'severe', active: true },
   { phrase: 'kanjav', category: 'illegal_deals', severity: 'severe', active: true },
-  { phrase: 'കഞ്ചാവ്', category: 'illegal_deals', severity: 'severe', active: true },
-  { phrase: 'മയക്കുമരുന്ന്', category: 'illegal_deals', severity: 'severe', active: true },
   { phrase: 'fake visa', category: 'scams', severity: 'severe', active: true },
 ];
 
@@ -124,8 +120,8 @@ export const moderatePostOnCreate = onDocumentCreated('posts/{postId}', async (e
 
   await db.collection('users').doc(data.authorId).collection('notifications').add({
     uid: data.authorId,
-    title: 'ഉള്ളടക്കം നീക്കം ചെയ്തു / Content Removed',
-    body: 'കമ്മ്യൂണിറ്റി നിയമങ്ങൾക്ക് വിരുദ്ധമായതിനാൽ നിങ്ങളുടെ പോസ്റ്റ് സ്വയം നീക്കം ചെയ്തു.',
+    title: 'Content Removed',
+    body: 'Your post was automatically removed because it violated community guidelines.',
     read: false,
     createdAt: admin.firestore.FieldValue.serverTimestamp(),
   });
@@ -165,8 +161,8 @@ export const moderateCommentOnCreate = onDocumentCreated(
 
     await db.collection('users').doc(data.authorId).collection('notifications').add({
       uid: data.authorId,
-      title: 'കമന്റ് നീക്കം ചെയ്തു / Comment Removed',
-      body: 'കമ്മ്യൂണിറ്റി നിയമങ്ങൾക്ക് വിരുദ്ധമായതിനാൽ നിങ്ങളുടെ കമന്റ് നീക്കം ചെയ്തു.',
+      title: 'Comment Removed',
+      body: 'Your comment was automatically removed because it violated community guidelines.',
       read: false,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
@@ -343,3 +339,92 @@ export const manualCleanupChats = onCall(async (request) => {
   await runChatCleanup();
   return { cleared: true };
 });
+
+// 8. Daily Scheduled Cleanup: Auto-remove profiles & details inactive for > 6 months (180 days)
+const INACTIVE_USER_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
+
+async function deleteSubcollectionAll(
+  parentRef: admin.firestore.DocumentReference,
+  subcollectionName: string
+): Promise<void> {
+  const snap = await parentRef.collection(subcollectionName).limit(500).get();
+  if (snap.empty) return;
+  const batch = db.batch();
+  snap.docs.forEach((d) => batch.delete(d.ref));
+  await batch.commit();
+}
+
+async function runInactiveUsersCleanup(): Promise<number> {
+  const cutoffMs = Date.now() - INACTIVE_USER_MAX_AGE_MS;
+  const [usersSnap, adminsSnap] = await Promise.all([
+    db.collection('users').limit(500).get(),
+    db.collection('admins').get(),
+  ]);
+  const adminUids = new Set(adminsSnap.docs.map((d) => d.id));
+  let deletedCount = 0;
+
+  for (const userDoc of usersSnap.docs) {
+    const uid = userDoc.id;
+    if (adminUids.has(uid)) continue;
+
+    const data = userDoc.data();
+    const toMs = (val: unknown): number => {
+      if (!val || typeof val !== 'object') return 0;
+      const maybe = val as { toMillis?: () => number };
+      return typeof maybe.toMillis === 'function' ? maybe.toMillis() : 0;
+    };
+    const lastActiveMs = Math.max(
+      toMs(data.lastSeen),
+      toMs(data.updatedAt),
+      toMs(data.createdAt)
+    );
+    if (lastActiveMs <= 0 || lastActiveMs > cutoffMs) continue;
+
+    if (typeof data.avatarPublicId === 'string' && data.avatarPublicId) {
+      await cloudinary.uploader.destroy(data.avatarPublicId).catch(() => {});
+    }
+
+    // Delete user's posts and their images/comments/likes
+    const userPosts = await db.collection('posts').where('authorId', '==', uid).limit(200).get();
+    for (const postDoc of userPosts.docs) {
+      const imgs = (postDoc.data().images || []) as { public_id?: string }[];
+      for (const img of imgs) {
+        if (img.public_id) {
+          await cloudinary.uploader.destroy(img.public_id).catch(() => {});
+        }
+      }
+      await deleteSubcollectionAll(postDoc.ref, 'comments');
+      await deleteSubcollectionAll(postDoc.ref, 'likes');
+      await postDoc.ref.delete();
+    }
+
+    await Promise.all([
+      deleteSubcollectionAll(userDoc.ref, 'savedPosts'),
+      deleteSubcollectionAll(userDoc.ref, 'followers'),
+      deleteSubcollectionAll(userDoc.ref, 'following'),
+      deleteSubcollectionAll(userDoc.ref, 'notifications'),
+      db.collection('userPrivate').doc(uid).delete().catch(() => {}),
+      db.collection('groupChat').doc('main').collection('receipts').doc(uid).delete().catch(() => {}),
+      typeof data.numericId === 'string' && data.numericId
+        ? db.collection('userIdRegistry').doc(data.numericId).delete().catch(() => {})
+        : Promise.resolve(),
+    ]);
+
+    await userDoc.ref.delete();
+    await admin.auth().deleteUser(uid).catch(() => {});
+    deletedCount++;
+  }
+
+  return deletedCount;
+}
+
+export const dailyCleanupInactiveUsers = onSchedule('every 24 hours', async () => {
+  await runInactiveUsersCleanup();
+});
+
+export const manualCleanupInactiveUsers = onCall(async (request) => {
+  await assertCallerIsAdmin(request.auth?.uid, request.auth?.token);
+  const deletedCount = await runInactiveUsersCleanup();
+  return { deletedCount };
+});
+

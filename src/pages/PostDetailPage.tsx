@@ -21,6 +21,7 @@ import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { PostCard } from '../components/PostCard';
 import { ReportModal } from '../components/ReportModal';
+import { CircleLoader } from '../components/CircleLoader';
 import {
   calculateLevelFromXp,
   checkClientRateLimit,
@@ -256,7 +257,11 @@ export const PostDetailPage: React.FC = () => {
   };
 
   if (loading) {
-    return <div className="max-w-2xl mx-auto p-6 text-center text-sm text-[#5C6963]">{t('common.loading')}</div>;
+    return (
+      <div className="max-w-2xl mx-auto p-10 flex items-center justify-center">
+        <CircleLoader size="md" />
+      </div>
+    );
   }
 
   if (!post) {

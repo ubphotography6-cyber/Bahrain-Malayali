@@ -13,12 +13,13 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { Clock, Flag, Send, Trash2 } from 'lucide-react';
+import { Clock, Flag, Reply, Send, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { ReportModal } from '../components/ReportModal';
 import { MessageTicks, toMillis, type MessageTickStatus } from '../components/MessageTicks';
+import { SwipeableMessageBubble } from '../components/SwipeableMessageBubble';
 import {
   checkClientRateLimit,
   evaluateChatNumberAndLink,
@@ -28,10 +29,10 @@ import {
   isUserCurrentlyMutedInGroup,
 } from '../utils/moderation';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
-import type { ChatMessage, GroupReceipt } from '../types';
+import type { ChatMessage, ChatReplyRef, GroupReceipt } from '../types';
 
 export const GroupChatPage: React.FC = () => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const {
     firebaseUser,
     profile,
@@ -54,9 +55,10 @@ export const GroupChatPage: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reportMsg, setReportMsg] = useState<ChatMessage | null>(null);
   const [actionMenuMsgId, setActionMenuMsgId] = useState<string | null>(null);
+  const [replyingTo, setReplyingTo] = useState<ChatReplyRef | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const lang = i18n.language === 'en' ? 'en' : 'ml';
   const isMutedNow = isUserCurrentlyMutedInGroup(profile, nowMs);
   const isLifetimeMuted = isLifetimeGroupMute(profile);
 
@@ -68,44 +70,34 @@ export const GroupChatPage: React.FC = () => {
   }, [profile?.isMutedInGroup, profile?.groupMutedUntil]);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const longPressTimerRef = useRef<number | null>(null);
-  const pressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const lastGroupReceiptAckRef = useRef<string>('');
 
-  const clearLongPress = () => {
-    if (longPressTimerRef.current !== null) {
-      window.clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-    pressStartRef.current = null;
+  const startReplyTo = (msg: ChatMessage) => {
+    if (isMutedNow) return;
+    const senderLabel =
+      msg.senderId === firebaseUser?.uid
+        ? t('chat.you')
+        : msg.senderName || (msg.senderNumericId ? `ID: ${msg.senderNumericId}` : 'Member');
+    setReplyingTo({
+      messageId: msg.id,
+      senderId: msg.senderId,
+      senderName: senderLabel.slice(0, 80),
+      text: msg.text.slice(0, 300),
+    });
+    setActionMenuMsgId(null);
+    setTimeout(() => inputRef.current?.focus(), 40);
   };
 
-  const handleBubblePointerDown = (
-    e: React.PointerEvent<HTMLDivElement>,
-    msgId: string,
-    canDelete: boolean
-  ) => {
-    if (!canDelete) return;
-    clearLongPress();
-    pressStartRef.current = { x: e.clientX, y: e.clientY };
-    longPressTimerRef.current = window.setTimeout(() => {
-      setActionMenuMsgId(msgId);
-      longPressTimerRef.current = null;
-    }, 480);
+  const scrollToMessage = (messageId: string) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(messageId);
+    window.setTimeout(() => {
+      setHighlightedMsgId((prev) => (prev === messageId ? null : prev));
+    }, 1400);
   };
-
-  const handleBubblePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!pressStartRef.current) return;
-    const dx = Math.abs(e.clientX - pressStartRef.current.x);
-    const dy = Math.abs(e.clientY - pressStartRef.current.y);
-    if (dx > 10 || dy > 10) {
-      clearLongPress();
-    }
-  };
-
-  useEffect(() => {
-    return () => clearLongPress();
-  }, []);
 
   useEffect(() => {
     setGroupChatOpen(true);
@@ -247,6 +239,7 @@ export const GroupChatPage: React.FC = () => {
         senderAvatar: profile.avatarUrl || '',
         senderLevel: profile.level || 1,
         text: trimmed,
+        ...(replyingTo ? { replyTo: replyingTo } : {}),
         isFlagged: mod.flagged,
         createdAt: serverTimestamp(),
       });
@@ -279,6 +272,7 @@ export const GroupChatPage: React.FC = () => {
       }
 
       setText('');
+      setReplyingTo(null);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'groupChat/main/messages');
     } finally {
@@ -305,7 +299,7 @@ export const GroupChatPage: React.FC = () => {
 
       {/* Messages */}
       <div
-        className="flex-1 min-h-0 overflow-y-auto p-3.5 md:p-4 space-y-3 bg-[#F7F8F6]"
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3.5 md:p-4 space-y-3 bg-[#F7F8F6]"
         onClick={() => {
           if (actionMenuMsgId) setActionMenuMsgId(null);
         }}
@@ -315,7 +309,7 @@ export const GroupChatPage: React.FC = () => {
           .map((msg) => {
             const isMine = msg.senderId === firebaseUser?.uid;
             const canDelete = isMine || isAdmin;
-            const showDeleteOption = actionMenuMsgId === msg.id && canDelete;
+            const showActionMenu = actionMenuMsgId === msg.id;
             const msgMs = toMillis(msg.createdAt);
             let tickStatus: MessageTickStatus = 'sent';
             if (isMine && msgMs > 0) {
@@ -335,26 +329,24 @@ export const GroupChatPage: React.FC = () => {
                 : '';
             return (
               <div key={msg.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
-                <div
-                  onPointerDown={(e) => handleBubblePointerDown(e, msg.id, canDelete)}
-                  onPointerMove={handleBubblePointerMove}
-                  onPointerUp={clearLongPress}
-                  onPointerCancel={clearLongPress}
-                  onPointerLeave={clearLongPress}
+                <SwipeableMessageBubble
+                  id={`msg-${msg.id}`}
+                  isMine={isMine}
+                  highlighted={highlightedMsgId === msg.id}
+                  onReply={() => startReplyTo(msg)}
+                  onLongPress={() => setActionMenuMsgId(msg.id)}
                   onContextMenu={(e) => {
-                    if (canDelete) {
-                      e.preventDefault();
-                      setActionMenuMsgId(msg.id);
-                    }
+                    e.preventDefault();
+                    setActionMenuMsgId(msg.id);
                   }}
-                  onClick={(e) => {
-                    if (showDeleteOption) e.stopPropagation();
+                  onBubbleClick={(e) => {
+                    if (showActionMenu) e.stopPropagation();
                   }}
-                  className={`max-w-[82%] rounded-2xl px-3 py-1.5 text-sm select-none transition-transform ${
+                  className={`max-w-[82%] rounded-2xl px-3 py-1.5 text-sm select-none ${
                     isMine
                       ? 'bg-[#0B5D46] text-white'
                       : 'bg-white border border-[#E4E8E5] text-[#111916]'
-                  } ${showDeleteOption ? 'ring-2 ring-[#B91C1C]/40 scale-[0.99]' : ''}`}
+                  } ${showActionMenu ? 'ring-2 ring-[#0B5D46]/40 scale-[0.99]' : ''}`}
                 >
                   <div className="mb-0.5 flex items-center gap-1.5 text-[11px] leading-tight">
                     <Link
@@ -369,6 +361,37 @@ export const GroupChatPage: React.FC = () => {
                       Lv{msg.senderLevel || 1}
                     </span>
                   </div>
+
+                  {msg.replyTo && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        scrollToMessage(msg.replyTo!.messageId);
+                      }}
+                      className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl border-l-2 text-xs transition-colors ${
+                        isMine
+                          ? 'bg-black/20 border-[#F6C86E] hover:bg-black/30'
+                          : 'bg-[#F1F4F2] border-[#0B5D46] hover:bg-[#E7ECE9]'
+                      }`}
+                    >
+                      <p
+                        className={`font-semibold text-[11px] truncate ${
+                          isMine ? 'text-[#F6C86E]' : 'text-[#0B5D46]'
+                        }`}
+                      >
+                        {msg.replyTo.senderName}
+                      </p>
+                      <p
+                        className={`text-[11px] line-clamp-1 break-all ${
+                          isMine ? 'text-white/85' : 'text-[#5C6963]'
+                        }`}
+                      >
+                        {msg.replyTo.text}
+                      </p>
+                    </button>
+                  )}
+
                   <div className="flex flex-wrap items-end gap-x-2 gap-y-0.5">
                     <p className="min-w-0 max-w-full whitespace-pre-wrap break-words leading-snug">
                       {msg.text}
@@ -395,21 +418,33 @@ export const GroupChatPage: React.FC = () => {
                   {msg.isFlagged && (
                     <p className="mt-0.5 text-[10px] opacity-80">{t('chat.flaggedWarning')}</p>
                   )}
-                </div>
+                </SwipeableMessageBubble>
 
-                {showDeleteOption && (
+                {showActionMenu && (
                   <div
                     onClick={(e) => e.stopPropagation()}
                     className="mt-1.5 inline-flex items-center gap-1.5 bg-white border border-[#E4E8E5] rounded-xl p-1 shadow-md z-10"
                   >
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteMessage(msg.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF2F2] text-[#B91C1C] text-xs font-semibold hover:bg-[#FEE2E2] min-h-[34px]"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>{t('common.delete')}</span>
-                    </button>
+                    {!isMutedNow && (
+                      <button
+                        type="button"
+                        onClick={() => startReplyTo(msg)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#ECFDF5] text-[#0B5D46] text-xs font-semibold hover:bg-[#D1FAE5] min-h-[34px]"
+                      >
+                        <Reply className="w-3.5 h-3.5" />
+                        <span>{t('chat.reply')}</span>
+                      </button>
+                    )}
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteMessage(msg.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF2F2] text-[#B91C1C] text-xs font-semibold hover:bg-[#FEE2E2] min-h-[34px]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{t('common.delete')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setActionMenuMsgId(null)}
@@ -426,23 +461,42 @@ export const GroupChatPage: React.FC = () => {
       </div>
 
       {/* Input */}
-      <div className="shrink-0 p-3 border-t border-[#E4E8E5] bg-white">
+      <div className="shrink-0 p-2.5 sm:p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] border-t border-[#E4E8E5] bg-white">
         {errorMsg && <p className="mb-2 text-xs text-[#B91C1C]">{errorMsg}</p>}
         {isMutedNow ? (
           <p className="text-xs font-medium text-center text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-xl py-2.5 px-3">
             {isLifetimeMuted
               ? t('chat.mutedLifetimeNotice')
               : t('chat.mutedUntilNotice', {
-                  until: formatMuteUntil(profile?.groupMutedUntil, lang),
+                  until: formatMuteUntil(profile?.groupMutedUntil),
                 })}
           </p>
         ) : (
           <>
+            {replyingTo && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-[#F7F8F6] border border-[#E4E8E5] border-l-4 border-l-[#0B5D46] px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-semibold text-[#0B5D46] truncate">
+                    {t('chat.replyingTo', { name: replyingTo.senderName })}
+                  </p>
+                  <p className="text-xs text-[#5C6963] truncate">{replyingTo.text}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplyingTo(null)}
+                  aria-label={t('chat.cancelReply')}
+                  className="p-1.5 rounded-lg text-[#5C6963] hover:bg-[#E4E8E5]/60 shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
             {!isAdmin && (
               <p className="mb-1.5 text-[11px] text-[#5C6963]">{t('chat.noNumberOrLinkHint')}</p>
             )}
             <form onSubmit={handleSend} className="flex gap-2">
               <input
+                ref={inputRef}
                 type="text"
                 maxLength={1500}
                 value={text}
@@ -451,12 +505,12 @@ export const GroupChatPage: React.FC = () => {
                   if (errorMsg) setErrorMsg(null);
                 }}
                 placeholder={t('chat.typeMessage')}
-                className="flex-1 rounded-xl border border-[#D4DCD7] px-3.5 py-2.5 text-sm min-h-[44px] focus:outline-none focus:border-[#0B5D46]"
+                className="flex-1 min-w-0 rounded-xl border border-[#D4DCD7] px-3.5 py-2.5 text-base sm:text-sm min-h-[44px] focus:outline-none focus:border-[#0B5D46]"
               />
               <button
                 type="submit"
                 disabled={sending || !text.trim()}
-                className="px-4 rounded-xl bg-[#0B5D46] text-white flex items-center justify-center disabled:opacity-50 min-h-[44px] min-w-[44px]"
+                className="px-4 rounded-xl bg-[#0B5D46] text-white flex items-center justify-center disabled:opacity-50 min-h-[44px] min-w-[44px] shrink-0"
               >
                 <Send className="w-4 h-4" />
               </button>

@@ -17,7 +17,7 @@ export default defineConfig(() => {
           id: '/',
           name: 'Bahrain Malayali',
           short_name: 'Bahrain ML',
-          description: 'ബഹ്‌റൈനിലെ മലയാളികൾക്കായുള്ള കമ്മ്യൂണിറ്റി പ്ലാറ്റ്‌ഫോം — Community platform for Malayalis in Bahrain.',
+          description: 'Community platform for Malayalis in Bahrain.',
           theme_color: '#0B5D46',
           background_color: '#F7F8F6',
           display: 'standalone',
