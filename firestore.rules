@@ -68,7 +68,7 @@ service cloud.firestore {
           'postsCount', 'followersCount', 'followingCount', 'isPrivate',
           'whoCanMessage', 'hideOnlineStatus', 'hideContactInfo', 'isOnline',
           'lastSeen', 'language', 'isBanned', 'banReason', 'strikes',
-          'isMutedInGroup', 'groupMutedUntil', 'lastDailyLogin', 'createdAt', 'updatedAt'
+          'isMutedInGroup', 'groupMutedUntil', 'canSendGroupImage', 'lastDailyLogin', 'createdAt', 'updatedAt'
         ]) &&
         data.uid is string && isValidId(data.uid) &&
         data.numericId is string && data.numericId.matches('^[1-9][0-9]{4}$') &&
@@ -97,7 +97,8 @@ service cloud.firestore {
         data.isBanned is bool &&
         data.strikes is number && data.strikes >= 0 &&
         data.isMutedInGroup is bool &&
-        (!('groupMutedUntil' in data) || (data.groupMutedUntil is number && data.groupMutedUntil >= 0));
+        (!('groupMutedUntil' in data) || (data.groupMutedUntil is number && data.groupMutedUntil >= 0)) &&
+        (!('canSendGroupImage' in data) || data.canSendGroupImage is bool);
     }
 
     function isValidUserPrivate(data) {
@@ -234,13 +235,29 @@ service cloud.firestore {
 
     function isValidChatMessage(data) {
       return data.keys().hasAll(['senderId', 'text', 'isFlagged', 'createdAt']) &&
-        data.keys().hasOnly(['senderId', 'senderName', 'senderNumericId', 'senderAvatar', 'senderLevel', 'text', 'replyTo', 'deletedFor', 'isFlagged', 'createdAt']) &&
+        data.keys().hasOnly([
+          'senderId', 'senderName', 'senderNumericId', 'senderAvatar', 'senderLevel',
+          'text', 'imageUrl', 'imagePublicId', 'imageExpiresAt', 'replyTo',
+          'deletedFor', 'isFlagged', 'createdAt'
+        ]) &&
         data.senderId is string && isValidId(data.senderId) &&
         (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 80)) &&
         (!('senderNumericId' in data) || (data.senderNumericId is string && data.senderNumericId.size() <= 5)) &&
         (!('senderAvatar' in data) || (data.senderAvatar is string && data.senderAvatar.size() <= 500)) &&
         (!('senderLevel' in data) || (data.senderLevel is number)) &&
-        data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
+        data.text is string && data.text.size() <= 1500 &&
+        (data.text.size() >= 1 || ('imageUrl' in data && data.imageUrl is string && data.imageUrl.size() >= 10)) &&
+        (!('imageUrl' in data) || (
+          data.imageUrl is string &&
+          data.imageUrl.size() <= 500 &&
+          (data.imageUrl == '' || data.imageUrl.lower().matches('^https://res\\.cloudinary\\.com/.+'))
+        )) &&
+        (!('imagePublicId' in data) || (data.imagePublicId is string && data.imagePublicId.size() <= 200)) &&
+        (!('imageExpiresAt' in data) || (data.imageExpiresAt is number && data.imageExpiresAt >= 0)) &&
+        (!('imageUrl' in data) || data.imageUrl == '' || (
+          'imagePublicId' in data && data.imagePublicId is string && data.imagePublicId.size() >= 1 &&
+          'imageExpiresAt' in data && data.imageExpiresAt is number
+        )) &&
         (!('replyTo' in data) || (
           data.replyTo is map &&
           data.replyTo.keys().hasAll(['messageId', 'senderId', 'senderName', 'text']) &&
@@ -252,6 +269,22 @@ service cloud.firestore {
         )) &&
         (!('deletedFor' in data) || (data.deletedFor is list && data.deletedFor.size() <= 2 && (data.deletedFor.size() == 0 || data.deletedFor[0] is string))) &&
         data.isFlagged is bool;
+    }
+
+    function canUserSendGroupImage(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid)) && (
+        (
+          'canSendGroupImage' in get(/databases/$(database)/documents/users/$(uid)).data &&
+          get(/databases/$(database)/documents/users/$(uid)).data.canSendGroupImage == true
+        ) ||
+        (
+          get(/databases/$(database)/documents/users/$(uid)).data.level >= 8 &&
+          (
+            !('canSendGroupImage' in get(/databases/$(database)/documents/users/$(uid)).data) ||
+            get(/databases/$(database)/documents/users/$(uid)).data.canSendGroupImage != false
+          )
+        )
+      );
     }
 
     function chatHasRestrictedNumberOrLink(text) {
@@ -409,6 +442,7 @@ service cloud.firestore {
         incoming().isBanned == false &&
         incoming().strikes == 0 &&
         incoming().isMutedInGroup == false &&
+        (!('canSendGroupImage' in incoming()) || incoming().canSendGroupImage == false) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(uid) && isSignedIn() && isValidUserProfile(incoming()) && (
@@ -685,6 +719,13 @@ service cloud.firestore {
         allow create: if isValidId(messageId) && isVerified() && userNotBanned() &&
           isValidChatMessage(incoming()) &&
           (isAdmin() || !chatHasRestrictedNumberOrLink(incoming().text)) &&
+          (!('imageUrl' in incoming()) || incoming().imageUrl == '' || isAdmin() ||
+            (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.level >= 8)) &&
+          (!('imageExpiresAt' in incoming()) || (
+            incoming().imageExpiresAt >= request.time.toMillis() &&
+            incoming().imageExpiresAt <= request.time.toMillis() + 86520000
+          )) &&
           incoming().senderId == request.auth.uid &&
           request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants &&
           incoming().createdAt == request.time;
@@ -692,7 +733,17 @@ service cloud.firestore {
           isValidChatMessage(incoming()) &&
           request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants &&
           incoming().diff(existing()).affectedKeys().hasOnly(['deletedFor', 'isFlagged']);
-        allow delete: if isValidId(messageId) && isAdmin();
+        allow delete: if isValidId(messageId) && (
+          isAdmin() ||
+          (isVerified() && existing().senderId == request.auth.uid) ||
+          (
+            isVerified() &&
+            request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants &&
+            ('imageExpiresAt' in existing()) &&
+            existing().imageExpiresAt is number &&
+            request.time.toMillis() >= existing().imageExpiresAt
+          )
+        );
       }
     }
 
@@ -716,10 +767,24 @@ service cloud.firestore {
         ) &&
         isValidChatMessage(incoming()) &&
         (isAdmin() || !chatHasRestrictedNumberOrLink(incoming().text)) &&
+        (!('imageUrl' in incoming()) || incoming().imageUrl == '' || isAdmin() || canUserSendGroupImage(request.auth.uid)) &&
+        (!('imageExpiresAt' in incoming()) || (
+          incoming().imageExpiresAt >= request.time.toMillis() &&
+          incoming().imageExpiresAt <= request.time.toMillis() + 86520000
+        )) &&
         incoming().senderId == request.auth.uid &&
         incoming().createdAt == request.time;
       allow update: if isValidId(messageId) && isAdmin() && isValidChatMessage(incoming());
-      allow delete: if isValidId(messageId) && (isAdmin() || (isVerified() && existing().senderId == request.auth.uid));
+      allow delete: if isValidId(messageId) && (
+        isAdmin() ||
+        (isVerified() && existing().senderId == request.auth.uid) ||
+        (
+          isVerified() &&
+          ('imageExpiresAt' in existing()) &&
+          existing().imageExpiresAt is number &&
+          request.time.toMillis() >= existing().imageExpiresAt
+        )
+      );
     }
 
     match /groupChat/main/receipts/{uid} {

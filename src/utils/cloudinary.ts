@@ -5,7 +5,7 @@ import type { PostImage } from '../types';
 const CLOUD_NAME = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME as string | undefined;
 const UPLOAD_PRESET = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET as string | undefined;
 
-type CloudinaryUploadScope = 'avatar' | 'post' | 'branding';
+type CloudinaryUploadScope = 'avatar' | 'post' | 'branding' | 'chat';
 
 interface SignedUploadResponse {
   configured?: boolean;
@@ -62,12 +62,14 @@ export async function checkCloudinaryAvailability(): Promise<boolean> {
 function resolveScope(folder: string): CloudinaryUploadScope {
   if (folder.startsWith('bahrain_malayali/avatars')) return 'avatar';
   if (folder.startsWith('bahrain_malayali/branding')) return 'branding';
+  if (folder.startsWith('bahrain_malayali/chat_images')) return 'chat';
   return 'post';
 }
 
 async function trySignedUpload(
   file: File,
-  scope: CloudinaryUploadScope
+  scope: CloudinaryUploadScope,
+  chatMode?: 'group' | 'private'
 ): Promise<PostImage | null> {
   const user = auth.currentUser;
   if (!user) return null;
@@ -81,12 +83,15 @@ async function trySignedUpload(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
       },
-      body: JSON.stringify({ scope }),
+      body: JSON.stringify({ scope, ...(chatMode ? { chatMode } : {}) }),
     });
   } catch {
     return null;
   }
 
+  if (sigRes.status === 403) {
+    throw new Error('CHAT_IMAGE_PERMISSION_DENIED');
+  }
   if (!sigRes.ok) return null;
   const sig = (await sigRes.json()) as SignedUploadResponse;
   if (!sig.configured || !sig.cloudName || !sig.apiKey || !sig.timestamp || !sig.signature || !sig.folder) {
@@ -226,4 +231,70 @@ export async function replaceProfileAvatar(options: {
     oldDeleted,
     deleteReason,
   };
+}
+
+export async function uploadChatImage(options: {
+  file: File;
+  uid: string;
+  chatMode: 'group' | 'private';
+}): Promise<PostImage & { sizeKB: number }> {
+  const maxBytes = 90 * 1024;
+  const compressed = await compressImageUnder90KB(options.file, {
+    maxDimension: 1080,
+    maxBytes,
+  });
+  if (compressed.blob.size > maxBytes) {
+    URL.revokeObjectURL(compressed.previewUrl);
+    throw new Error('CHAT_IMAGE_TOO_LARGE');
+  }
+
+  try {
+    const signed = await trySignedUpload(compressed.file, 'chat', options.chatMode);
+    if (signed) {
+      return { ...signed, sizeKB: compressed.sizeKB };
+    }
+    const uploaded = await uploadImageToCloudinary(
+      compressed.file,
+      `bahrain_malayali/chat_images/${options.uid}`
+    );
+    return { ...uploaded, sizeKB: compressed.sizeKB };
+  } finally {
+    URL.revokeObjectURL(compressed.previewUrl);
+  }
+}
+
+export async function deleteChatImageFromCloudinary(
+  publicId?: string | null,
+  messagePath?: string
+): Promise<{ deleted: boolean; reason?: string }> {
+  const cleanId = (publicId || '').trim();
+  if (!cleanId) return { deleted: false };
+
+  const user = auth.currentUser;
+  if (!user) return { deleted: false, reason: 'UNAUTHENTICATED' };
+
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch('/api/cloudinary/delete-chat-image', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        publicId: cleanId,
+        ...(messagePath ? { messagePath } : {}),
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      deleted?: boolean;
+      reason?: string;
+    };
+    if (!res.ok) {
+      return { deleted: false, reason: data.reason || `HTTP_${res.status}` };
+    }
+    return { deleted: Boolean(data.deleted), reason: data.reason };
+  } catch {
+    return { deleted: false, reason: 'NETWORK_ERROR' };
+  }
 }

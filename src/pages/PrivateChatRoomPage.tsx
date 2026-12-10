@@ -16,13 +16,26 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { Clock, Flag, Reply, Send, Trash2, X } from 'lucide-react';
+import { Clock, Flag, ImagePlus, Lock, Reply, Send, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { ReportModal } from '../components/ReportModal';
 import { MessageTicks, toMillis, type MessageTickStatus } from '../components/MessageTicks';
 import { SwipeableMessageBubble } from '../components/SwipeableMessageBubble';
+import { CircleLoader } from '../components/CircleLoader';
+import { compressImageUnder90KB } from '../utils/imageCompression';
+import {
+  checkCloudinaryAvailability,
+  deleteChatImageFromCloudinary,
+  uploadChatImage,
+} from '../utils/cloudinary';
+import {
+  CHAT_IMAGE_TTL_MS,
+  canUserSendPrivateChatImage,
+  cleanupExpiredChatImageMessages,
+  isChatImageExpired,
+} from '../utils/chatImageCleanup';
 import {
   checkClientRateLimit,
   evaluateChatNumberAndLink,
@@ -58,10 +71,47 @@ export const PrivateChatRoomPage: React.FC = () => {
   const [actionMenuMsgId, setActionMenuMsgId] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<ChatReplyRef | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [pendingImage, setPendingImage] = useState<{
+    file: File;
+    previewUrl: string;
+    sizeKB: number;
+  } | null>(null);
+  const [compressingImage, setCompressingImage] = useState(false);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const canSendImage = canUserSendPrivateChatImage(profile, isAdmin);
+  const hasAnyImageMsg = messages.some((m) => Boolean(m.imageUrl || m.imagePublicId));
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const lastAckedReadKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!hasAnyImageMsg) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, [hasAnyImageMsg]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingImage) {
+        URL.revokeObjectURL(pendingImage.previewUrl);
+      }
+    };
+  }, [pendingImage]);
+
+  useEffect(() => {
+    if (!firebaseUser || !chatId || messages.length === 0) return;
+    const expired = messages
+      .filter((m) => isChatImageExpired(m, nowMs))
+      .map((m) => ({ msg: m, messagePath: `chats/${chatId}/messages/${m.id}` }));
+    if (expired.length > 0) {
+      void cleanupExpiredChatImageMessages(expired);
+    }
+  }, [firebaseUser, chatId, messages, nowMs]);
 
   const startReplyTo = (msg: ChatMessage, fallbackPartnerName: string) => {
     if (cannotMessage) return;
@@ -73,7 +123,7 @@ export const PrivateChatRoomPage: React.FC = () => {
       messageId: msg.id,
       senderId: msg.senderId,
       senderName: senderLabel.slice(0, 80),
-      text: msg.text.slice(0, 300),
+      text: (msg.text || (msg.imageUrl ? '[Photo]' : '')).slice(0, 300),
     });
     setActionMenuMsgId(null);
     setTimeout(() => inputRef.current?.focus(), 40);
@@ -192,9 +242,47 @@ export const PrivateChatRoomPage: React.FC = () => {
     };
   }, [partner, chat, partnerId, setChatHeader, t]);
 
+  const handleSelectImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!canSendImage) {
+      setErrorMsg(t('chat.privateImageLockedHint'));
+      return;
+    }
+
+    setErrorMsg(null);
+    setCompressingImage(true);
+    try {
+      const compressed = await compressImageUnder90KB(file, {
+        maxDimension: 1080,
+        maxBytes: 90 * 1024,
+      });
+      setPendingImage((prev) => {
+        if (prev) URL.revokeObjectURL(prev.previewUrl);
+        return {
+          file: compressed.file,
+          previewUrl: compressed.previewUrl,
+          sizeKB: compressed.sizeKB,
+        };
+      });
+    } catch {
+      setErrorMsg(t('common.errorGeneric'));
+    } finally {
+      setCompressingImage(false);
+    }
+  };
+
+  const clearPendingImage = () => {
+    setPendingImage((prev) => {
+      if (prev) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+  };
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser || !profile || !chatId || !text.trim()) return;
+    if (!firebaseUser || !profile || !chatId || (!text.trim() && !pendingImage)) return;
     setErrorMsg(null);
 
     if (cannotMessage) {
@@ -202,9 +290,14 @@ export const PrivateChatRoomPage: React.FC = () => {
       return;
     }
 
+    if (pendingImage && !canSendImage) {
+      setErrorMsg(t('chat.privateImageLockedHint'));
+      return;
+    }
+
     const trimmed = text.trim();
 
-    if (!isAdmin && evaluateChatNumberAndLink(trimmed).blocked) {
+    if (trimmed && !isAdmin && evaluateChatNumberAndLink(trimmed).blocked) {
       setErrorMsg(t('chat.numberOrLinkAdminOnly'));
       return;
     }
@@ -214,7 +307,9 @@ export const PrivateChatRoomPage: React.FC = () => {
       return;
     }
 
-    const mod = evaluateTextModeration(trimmed, keywords);
+    const mod = trimmed
+      ? evaluateTextModeration(trimmed, keywords)
+      : { flagged: false, hasSexualContent: false, severity: 'none' as const, matchedPhrases: [] as string[] };
 
     // Block sexual content immediately before sending
     if (mod.hasSexualContent) {
@@ -238,19 +333,42 @@ export const PrivateChatRoomPage: React.FC = () => {
 
     setSending(true);
     try {
+      let imagePayload:
+        | { imageUrl: string; imagePublicId: string; imageExpiresAt: number }
+        | undefined;
+      if (pendingImage) {
+        const cloudinaryReady = await checkCloudinaryAvailability();
+        if (!cloudinaryReady) {
+          setErrorMsg(t('chat.cloudinaryNotConfigured'));
+          setSending(false);
+          return;
+        }
+        const uploaded = await uploadChatImage({
+          file: pendingImage.file,
+          uid: firebaseUser.uid,
+          chatMode: 'private',
+        });
+        imagePayload = {
+          imageUrl: uploaded.secure_url,
+          imagePublicId: uploaded.public_id,
+          imageExpiresAt: Date.now() + CHAT_IMAGE_TTL_MS,
+        };
+      }
+
       const msgRef = doc(collection(db, 'chats', chatId, 'messages'));
       const batch = writeBatch(db);
       batch.set(msgRef, {
         senderId: firebaseUser.uid,
         senderName: profile.name,
         text: trimmed,
+        ...(imagePayload || {}),
         ...(replyingTo ? { replyTo: replyingTo } : {}),
         deletedFor: [],
         isFlagged: mod.flagged,
         createdAt: serverTimestamp(),
       });
       batch.update(doc(db, 'chats', chatId), {
-        lastMessage: trimmed.slice(0, 120),
+        lastMessage: trimmed ? trimmed.slice(0, 120) : '[Photo]',
         lastMessageSenderId: firebaseUser.uid,
         lastMessageAt: serverTimestamp(),
         [`unreadCounts.${partnerId}`]: increment(1),
@@ -269,7 +387,7 @@ export const PrivateChatRoomPage: React.FC = () => {
           chatType: 'private',
           chatId,
           messageId: msgRef.id,
-          messageText: trimmed,
+          messageText: trimmed || '[Photo]',
           matchedKeywords: mod.matchedPhrases.slice(0, 10),
           status: 'open',
           createdAt: serverTimestamp(),
@@ -289,9 +407,16 @@ export const PrivateChatRoomPage: React.FC = () => {
       }
 
       setText('');
+      clearPendingImage();
       setReplyingTo(null);
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `chats/${chatId}/messages`);
+      if (error instanceof Error && error.message === 'CHAT_IMAGE_PERMISSION_DENIED') {
+        setErrorMsg(t('chat.privateImageLockedHint'));
+      } else if (error instanceof Error && error.message === 'CLOUDINARY_NOT_CONFIGURED') {
+        setErrorMsg(t('chat.cloudinaryNotConfigured'));
+      } else {
+        handleFirestoreError(error, OperationType.WRITE, `chats/${chatId}/messages`);
+      }
     } finally {
       setSending(false);
     }
@@ -309,13 +434,19 @@ export const PrivateChatRoomPage: React.FC = () => {
     }
   };
 
-  const handleAdminDeleteMessage = async (messageId: string) => {
+  const handleAdminDeleteMessage = async (msg: ChatMessage) => {
     setActionMenuMsgId(null);
     if (!chatId || !isAdmin) return;
     try {
-      await deleteDoc(doc(db, 'chats', chatId, 'messages', messageId));
+      if (msg.imagePublicId) {
+        await deleteChatImageFromCloudinary(
+          msg.imagePublicId,
+          `chats/${chatId}/messages/${msg.id}`
+        ).catch(() => {});
+      }
+      await deleteDoc(doc(db, 'chats', chatId, 'messages', msg.id));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `chats/${chatId}/messages/${messageId}`);
+      handleFirestoreError(error, OperationType.DELETE, `chats/${chatId}/messages/${msg.id}`);
     }
   };
 
@@ -335,7 +466,7 @@ export const PrivateChatRoomPage: React.FC = () => {
         }}
       >
         {messages
-          .filter((m) => !(m.deletedFor || []).includes(firebaseUser?.uid || ''))
+          .filter((m) => !(m.deletedFor || []).includes(firebaseUser?.uid || '') && !isChatImageExpired(m, nowMs))
           .map((msg) => {
             const isMine = msg.senderId === firebaseUser?.uid;
             const showActionMenu = actionMenuMsgId === msg.id;
@@ -413,10 +544,34 @@ export const PrivateChatRoomPage: React.FC = () => {
                     </button>
                   )}
 
+                  {msg.imageUrl && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPreviewImageUrl(msg.imageUrl!);
+                      }}
+                      className="block mb-1.5 overflow-hidden rounded-xl border border-black/10 bg-black/5"
+                    >
+                      <img
+                        src={msg.imageUrl}
+                        alt={t('chat.sharedPhotoAlt')}
+                        loading="lazy"
+                        className="max-h-60 w-auto max-w-full object-cover rounded-xl"
+                      />
+                    </button>
+                  )}
+
                   <div className="flex flex-wrap items-end gap-x-2 gap-y-0.5">
-                    <p className="min-w-0 max-w-full whitespace-pre-wrap break-words leading-snug">
-                      {msg.text}
-                    </p>
+                    {msg.text ? (
+                      <p className="min-w-0 max-w-full whitespace-pre-wrap break-words leading-snug">
+                        {msg.text}
+                      </p>
+                    ) : (
+                      <span className={`text-[10px] ${isMine ? 'text-white/70' : 'text-[#7A8680]'}`}>
+                        {t('chat.autoDeletes24h')}
+                      </span>
+                    )}
                     <div
                       className={`ml-auto flex items-center gap-1 text-[10px] leading-none shrink-0 pb-0.5 ${
                         isMine ? 'text-white/75' : 'text-[#7A8680]'
@@ -444,7 +599,7 @@ export const PrivateChatRoomPage: React.FC = () => {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            void handleAdminDeleteMessage(msg.id);
+                            void handleAdminDeleteMessage(msg);
                           }}
                           title={t('admin.deleteMessage')}
                           aria-label={t('admin.deleteMessage')}
@@ -488,7 +643,7 @@ export const PrivateChatRoomPage: React.FC = () => {
                     {isAdmin && (
                       <button
                         type="button"
-                        onClick={() => void handleAdminDeleteMessage(msg.id)}
+                        onClick={() => void handleAdminDeleteMessage(msg)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#B91C1C] text-white text-xs font-semibold hover:bg-[#991B1B] min-h-[34px]"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -535,7 +690,70 @@ export const PrivateChatRoomPage: React.FC = () => {
                 </button>
               </div>
             )}
+            {pendingImage && (
+              <div className="mb-2 flex items-center justify-between gap-2.5 rounded-xl bg-[#F7F8F6] border border-[#E4E8E5] px-2.5 py-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={pendingImage.previewUrl}
+                    alt="Preview"
+                    className="w-11 h-11 rounded-lg object-cover border border-[#D4DCD7] shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#111916] truncate">
+                      {t('chat.imageReadyBadge', { size: pendingImage.sizeKB })}
+                    </p>
+                    <p className="text-[11px] text-[#5C6963] truncate">
+                      {t('chat.autoDeletes24h')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearPendingImage}
+                  aria-label={t('common.cancel')}
+                  className="p-1.5 rounded-lg text-[#5C6963] hover:bg-[#E4E8E5]/60 shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
             <form onSubmit={handleSend} className="flex gap-2">
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleSelectImage}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={sending || compressingImage}
+                onClick={() => {
+                  if (!canSendImage) {
+                    setErrorMsg(t('chat.privateImageLockedHint'));
+                    return;
+                  }
+                  imageInputRef.current?.click();
+                }}
+                title={canSendImage ? t('chat.sendPhoto') : t('chat.privateImageLockedHint')}
+                aria-label={t('chat.sendPhoto')}
+                className={`relative px-3 rounded-xl border flex items-center justify-center min-h-[44px] min-w-[44px] shrink-0 ${
+                  canSendImage
+                    ? 'border-[#D4DCD7] text-[#0B5D46] hover:bg-[#F7F8F6]'
+                    : 'border-[#E4E8E5] text-[#9CA3AF] bg-[#F7F8F6]'
+                }`}
+              >
+                {compressingImage ? (
+                  <CircleLoader size="xs" />
+                ) : (
+                  <>
+                    <ImagePlus className="w-4 h-4" />
+                    {!canSendImage && (
+                      <Lock className="w-2.5 h-2.5 absolute bottom-1 right-1 text-[#9CA3AF]" />
+                    )}
+                  </>
+                )}
+              </button>
               <input
                 ref={inputRef}
                 type="text"
@@ -550,15 +768,37 @@ export const PrivateChatRoomPage: React.FC = () => {
               />
               <button
                 type="submit"
-                disabled={sending || !text.trim()}
+                disabled={sending || compressingImage || (!text.trim() && !pendingImage)}
                 className="px-4 rounded-xl bg-[#0B5D46] text-white flex items-center justify-center disabled:opacity-50 min-h-[44px] min-w-[44px] shrink-0"
               >
-                <Send className="w-4 h-4" />
+                {sending ? <CircleLoader size="xs" tone="light" /> : <Send className="w-4 h-4" />}
               </button>
             </form>
           </>
         )}
       </div>
+
+      {previewImageUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setPreviewImageUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewImageUrl(null)}
+            aria-label={t('common.close')}
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/15 text-white hover:bg-white/25"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={previewImageUrl}
+            alt={t('chat.sharedPhotoAlt')}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[85vh] max-w-full rounded-xl object-contain"
+          />
+        </div>
+      )}
 
       <ReportModal
         isOpen={!!reportMsg}

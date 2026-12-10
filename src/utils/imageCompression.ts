@@ -125,10 +125,28 @@ export async function compressImageUnder90KB(
     maxDim = Math.round(maxDim * 0.8);
   }
 
-  // Absolute safety fallback if image is extraordinarily dense
+  // Absolute safety fallback if image is extraordinarily dense: shrink canvas until <= maxBytes
   if (!bestBlob) {
-    bestBlob = await canvasToBlob(canvas, 'image/jpeg', 0.2);
     mimeType = 'image/jpeg';
+    let fallbackBlob = await canvasToBlob(canvas, mimeType, 0.2);
+    let fallbackW = canvas.width;
+    let fallbackH = canvas.height;
+    let guard = 0;
+    while (fallbackBlob.size > maxBytes && guard < 6 && (fallbackW > 120 || fallbackH > 120)) {
+      guard++;
+      fallbackW = Math.max(80, Math.round(fallbackW * 0.75));
+      fallbackH = Math.max(80, Math.round(fallbackH * 0.75));
+      canvas.width = fallbackW;
+      canvas.height = fallbackH;
+      ctx.clearRect(0, 0, fallbackW, fallbackH);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, fallbackW, fallbackH);
+      finalWidth = fallbackW;
+      finalHeight = fallbackH;
+      fallbackBlob = await canvasToBlob(canvas, mimeType, 0.25);
+    }
+    bestBlob = fallbackBlob;
   }
 
   const ext = mimeType === 'image/webp' ? 'webp' : 'jpg';

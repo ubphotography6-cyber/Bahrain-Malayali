@@ -173,6 +173,175 @@ async function checkIsAdminViaFirestore(
   }
 }
 
+interface UserChatPermissionInfo {
+  level: number;
+  hasCanSendGroupImage: boolean;
+  canSendGroupImage: boolean;
+}
+
+async function getUserChatPermissionInfoFromFirestore(
+  uid: string,
+  idToken: string
+): Promise<UserChatPermissionInfo | null> {
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  if (!projectId) return null;
+
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(uid)}`;
+
+  try {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      fields?: {
+        level?: { integerValue?: string; doubleValue?: number };
+        canSendGroupImage?: { booleanValue?: boolean };
+      };
+    };
+    const fields = data.fields || {};
+    const rawLevel = fields.level?.integerValue ?? fields.level?.doubleValue ?? 1;
+    const level = Math.max(1, Number(rawLevel) || 1);
+    const hasCanSendGroupImage = 'canSendGroupImage' in fields;
+    const canSendGroupImage = Boolean(fields.canSendGroupImage?.booleanValue);
+    return { level, hasCanSendGroupImage, canSendGroupImage };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyExpiredChatMessageInFirestore(
+  messagePath: string,
+  expectedPublicId: string,
+  idToken: string
+): Promise<boolean> {
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  if (!projectId) return false;
+
+  const cleanPath = messagePath.replace(/^\/+/, '');
+  const validPath =
+    /^groupChat\/main\/messages\/[a-zA-Z0-9_-]+$/.test(cleanPath) ||
+    /^chats\/[a-zA-Z0-9_-]+\/messages\/[a-zA-Z0-9_-]+$/.test(cleanPath);
+  if (!validPath) return false;
+
+  const encodedPath = cleanPath
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents/${encodedPath}`;
+
+  try {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as {
+      fields?: {
+        imagePublicId?: { stringValue?: string };
+        imageExpiresAt?: { integerValue?: string; doubleValue?: number };
+        createdAt?: { timestampValue?: string };
+      };
+    };
+    const fields = data.fields;
+    if (!fields || fields.imagePublicId?.stringValue !== expectedPublicId) return false;
+    const nowMs = Date.now();
+    const rawExp = fields.imageExpiresAt?.integerValue ?? fields.imageExpiresAt?.doubleValue;
+    const expMs = rawExp !== undefined ? Number(rawExp) : 0;
+    if (expMs > 0 && nowMs >= expMs) return true;
+    const createdIso = fields.createdAt?.timestampValue;
+    if (createdIso) {
+      const createdMs = Date.parse(createdIso);
+      if (Number.isFinite(createdMs) && nowMs - createdMs >= 24 * 60 * 60 * 1000) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function destroyCloudinaryImage(
+  publicId: string,
+  config: CloudinaryServerConfig
+): Promise<{ ok: boolean; deleted: boolean; result: string; reason?: string }> {
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = signCloudinaryParams(
+    {
+      invalidate: 'true',
+      public_id: publicId,
+      timestamp,
+    },
+    config.apiSecret
+  );
+
+  try {
+    const body = new URLSearchParams({
+      public_id: publicId,
+      invalidate: 'true',
+      timestamp: String(timestamp),
+      api_key: config.apiKey,
+      signature,
+    });
+
+    const destroyRes = await fetch(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/image/destroy`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+      }
+    );
+
+    if (!destroyRes.ok) {
+      return { ok: false, deleted: false, result: 'error', reason: 'CLOUDINARY_DESTROY_FAILED' };
+    }
+
+    const destroyJson = (await destroyRes.json()) as { result?: string };
+    const result = destroyJson.result || 'unknown';
+    return {
+      ok: true,
+      deleted: result === 'ok' || result === 'not found',
+      result,
+    };
+  } catch {
+    return { ok: false, deleted: false, result: 'error', reason: 'CLOUDINARY_NETWORK_ERROR' };
+  }
+}
+
+async function cleanupExpiredCloudinaryChatImages(): Promise<void> {
+  const config = getCloudinaryServerConfig();
+  if (!config) return;
+  try {
+    const authHeader = `Basic ${Buffer.from(`${config.apiKey}:${config.apiSecret}`).toString('base64')}`;
+    const url = `https://api.cloudinary.com/v1_1/${encodeURIComponent(
+      config.cloudName
+    )}/resources/image/upload?prefix=${encodeURIComponent('bahrain_malayali/chat_images/')}&max_results=100`;
+    const res = await fetch(url, { headers: { Authorization: authHeader } });
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      resources?: Array<{ public_id?: string; created_at?: string }>;
+    };
+    const nowMs = Date.now();
+    const maxAgeMs = 24 * 60 * 60 * 1000;
+    for (const item of data.resources || []) {
+      const publicId = typeof item.public_id === 'string' ? item.public_id : '';
+      const createdMs = item.created_at ? Date.parse(item.created_at) : 0;
+      if (publicId && Number.isFinite(createdMs) && createdMs > 0 && nowMs - createdMs >= maxAgeMs) {
+        await destroyCloudinaryImage(publicId, config);
+      }
+    }
+  } catch {
+    // Non-blocking background Cloudinary cleanup
+  }
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', true);
@@ -208,6 +377,33 @@ async function startServer() {
 
       if (rawScope === 'avatar') {
         folder = `bahrain_malayali/avatars/${user.uid}`;
+      } else if (rawScope === 'chat') {
+        const chatMode = req.body?.chatMode === 'private' ? 'private' : 'group';
+        const isAdmin = await checkIsAdminViaFirestore(user, idToken);
+        if (!isAdmin) {
+          const perms = await getUserChatPermissionInfoFromFirestore(user.uid, idToken);
+          if (!perms) {
+            res.status(403).json({ error: 'Unable to verify user chat image permissions.' });
+            return;
+          }
+          if (chatMode === 'private') {
+            if (perms.level < 8) {
+              res.status(403).json({ error: 'Level 8 is required to send images in private chat.' });
+              return;
+            }
+          } else {
+            const allowedGroup =
+              perms.canSendGroupImage ||
+              (perms.level >= 8 && (!perms.hasCanSendGroupImage || perms.canSendGroupImage !== false));
+            if (!allowedGroup) {
+              res.status(403).json({
+                error: 'Group chat image sharing requires Level 8 or Admin permission.',
+              });
+              return;
+            }
+          }
+        }
+        folder = `bahrain_malayali/chat_images/${user.uid}`;
       } else if (rawScope === 'branding') {
         const isAdmin = await checkIsAdminViaFirestore(user, idToken);
         if (!isAdmin) {
@@ -283,48 +479,74 @@ async function startServer() {
         return;
       }
 
-      const timestamp = Math.floor(Date.now() / 1000);
-      const signature = signCloudinaryParams(
-        {
-          invalidate: 'true',
-          public_id: publicId,
-          timestamp,
-        },
-        config.apiSecret
-      );
-
-      try {
-        const body = new URLSearchParams({
-          public_id: publicId,
-          invalidate: 'true',
-          timestamp: String(timestamp),
-          api_key: config.apiKey,
-          signature,
-        });
-
-        const destroyRes = await fetch(
-          `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/image/destroy`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: body.toString(),
-          }
-        );
-
-        if (!destroyRes.ok) {
-          res.status(502).json({ deleted: false, reason: 'CLOUDINARY_DESTROY_FAILED' });
-          return;
-        }
-
-        const destroyJson = (await destroyRes.json()) as { result?: string };
-        const result = destroyJson.result || 'unknown';
-        res.json({
-          deleted: result === 'ok' || result === 'not found',
-          result,
-        });
-      } catch {
-        res.status(502).json({ deleted: false, reason: 'CLOUDINARY_NETWORK_ERROR' });
+      const outcome = await destroyCloudinaryImage(publicId, config);
+      if (!outcome.ok) {
+        res.status(502).json({ deleted: false, reason: outcome.reason || 'CLOUDINARY_DESTROY_FAILED' });
+        return;
       }
+      res.json({ deleted: outcome.deleted, result: outcome.result });
+    }
+  );
+
+  app.post(
+    '/api/cloudinary/delete-chat-image',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const user = req.authUser;
+      const idToken = req.authToken;
+      if (!user || !idToken) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const rawPublicId = req.body?.publicId;
+      const rawMessagePath = typeof req.body?.messagePath === 'string' ? req.body.messagePath.trim() : '';
+      if (typeof rawPublicId !== 'string') {
+        res.status(400).json({ error: 'publicId is required.' });
+        return;
+      }
+
+      const publicId = rawPublicId.trim();
+      if (
+        !publicId ||
+        publicId.length > 200 ||
+        publicId.includes('..') ||
+        !/^[a-zA-Z0-9_/-]+$/.test(publicId) ||
+        !publicId.startsWith('bahrain_malayali/chat_images/')
+      ) {
+        res.status(400).json({ error: 'Invalid chat image publicId.' });
+        return;
+      }
+
+      const ownsByUidPrefix = publicId.startsWith(`bahrain_malayali/chat_images/${user.uid}/`);
+      let allowed = ownsByUidPrefix;
+      if (!allowed) {
+        allowed = await checkIsAdminViaFirestore(user, idToken);
+      }
+      if (!allowed && rawMessagePath) {
+        allowed = await verifyExpiredChatMessageInFirestore(rawMessagePath, publicId, idToken);
+      }
+
+      if (!allowed) {
+        res.status(403).json({ error: 'You do not have permission to delete this chat image.' });
+        return;
+      }
+
+      const config = getCloudinaryServerConfig();
+      if (!config) {
+        res.status(503).json({
+          deleted: false,
+          reason: 'CLOUDINARY_DELETE_NOT_CONFIGURED',
+        });
+        return;
+      }
+
+      const outcome = await destroyCloudinaryImage(publicId, config);
+      if (!outcome.ok) {
+        res.status(502).json({ deleted: false, reason: outcome.reason || 'CLOUDINARY_DESTROY_FAILED' });
+        return;
+      }
+      res.json({ deleted: outcome.deleted, result: outcome.result });
     }
   );
 
@@ -350,6 +572,12 @@ async function startServer() {
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
+    setTimeout(() => {
+      void cleanupExpiredCloudinaryChatImages();
+    }, 15_000).unref();
+    setInterval(() => {
+      void cleanupExpiredCloudinaryChatImages();
+    }, 60 * 60 * 1000).unref();
   });
 }
 

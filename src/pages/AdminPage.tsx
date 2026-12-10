@@ -5,6 +5,7 @@ import {
   deleteDoc,
   doc,
   getCountFromServer,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -23,6 +24,7 @@ import {
   CheckCircle2,
   Flag,
   FolderCog,
+  ImageOff,
   ImagePlus,
   Megaphone,
   MessageSquareWarning,
@@ -46,7 +48,16 @@ import {
   isUserCurrentlyMutedInGroup,
 } from '../utils/moderation';
 import { compressImageUnder90KB } from '../utils/imageCompression';
-import { checkCloudinaryAvailability, uploadImageToCloudinary } from '../utils/cloudinary';
+import {
+  checkCloudinaryAvailability,
+  deleteChatImageFromCloudinary,
+  uploadImageToCloudinary,
+} from '../utils/cloudinary';
+import {
+  canUserSendGroupChatImage,
+  cleanupExpiredChatImageMessages,
+  isChatImageExpired,
+} from '../utils/chatImageCleanup';
 import { cleanupInactiveUsersClient } from '../utils/inactiveCleanup';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import { CircleLoader } from '../components/CircleLoader';
@@ -238,7 +249,15 @@ export const AdminPage: React.FC = () => {
     const unsub = onSnapshot(
       q,
       (snap) => {
-        setGroupMessages(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) })));
+        const docs = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }));
+        setGroupMessages(docs);
+        const now = Date.now();
+        const expired = docs
+          .filter((m) => isChatImageExpired(m, now))
+          .map((m) => ({ msg: m, messagePath: `groupChat/main/messages/${m.id}` }));
+        if (expired.length > 0) {
+          void cleanupExpiredChatImageMessages(expired);
+        }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'groupChat/main/messages')
     );
@@ -426,14 +445,41 @@ export const AdminPage: React.FC = () => {
     setPosts((prev) => prev.filter((p) => p.id !== postId));
   };
 
-  const handleDeleteGroupMessage = async (msgId: string) => {
-    setDeletingGroupMsgId(msgId);
+  const handleToggleGroupImagePermission = async (user: UserProfile) => {
+    const currentlyAllowed = canUserSendGroupChatImage(user, false);
+    const nextAllowed = !currentlyAllowed;
     try {
-      await deleteDoc(doc(db, 'groupChat', 'main', 'messages', msgId));
-      setGroupMessages((prev) => prev.filter((x) => x.id !== msgId));
+      await updateDoc(doc(db, 'users', user.uid), {
+        canSendGroupImage: nextAllowed,
+        updatedAt: serverTimestamp(),
+      });
+      setUsers((prev) =>
+        prev.map((u) => (u.uid === user.uid ? { ...u, canSendGroupImage: nextAllowed } : u))
+      );
+      setStatusMsg(
+        nextAllowed
+          ? t('admin.groupImageAllowedMsg', { name: user.name })
+          : t('admin.groupImageRevokedMsg', { name: user.name })
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}`);
+    }
+  };
+
+  const handleDeleteGroupMessage = async (msg: ChatMessage) => {
+    setDeletingGroupMsgId(msg.id);
+    try {
+      if (msg.imagePublicId) {
+        await deleteChatImageFromCloudinary(
+          msg.imagePublicId,
+          `groupChat/main/messages/${msg.id}`
+        ).catch(() => {});
+      }
+      await deleteDoc(doc(db, 'groupChat', 'main', 'messages', msg.id));
+      setGroupMessages((prev) => prev.filter((x) => x.id !== msg.id));
       setStatusMsg(t('admin.messageDeleted'));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `groupChat/main/messages/${msgId}`);
+      handleFirestoreError(error, OperationType.DELETE, `groupChat/main/messages/${msg.id}`);
     } finally {
       setDeletingGroupMsgId(null);
     }
@@ -452,7 +498,17 @@ export const AdminPage: React.FC = () => {
       );
       if (!snap.empty) {
         const batch = writeBatch(db);
-        snap.docs.forEach((d) => batch.delete(d.ref));
+        const imageCleanups: Promise<unknown>[] = [];
+        snap.docs.forEach((d) => {
+          const publicId = d.data()?.imagePublicId;
+          if (typeof publicId === 'string' && publicId) {
+            imageCleanups.push(
+              deleteChatImageFromCloudinary(publicId, `groupChat/main/messages/${d.id}`).catch(() => {})
+            );
+          }
+          batch.delete(d.ref);
+        });
+        await Promise.all(imageCleanups);
         await batch.commit();
       }
       setGroupMessages((prev) => prev.filter((m) => m.senderId !== senderId));
@@ -472,9 +528,19 @@ export const AdminPage: React.FC = () => {
   const handleDeleteFlaggedChatMessage = async (fc: FlaggedChat) => {
     try {
       if (fc.chatType === 'group' && fc.messageId) {
+        const msgSnap = await getDoc(doc(db, 'groupChat', 'main', 'messages', fc.messageId)).catch(() => null);
+        const publicId = msgSnap?.exists() ? msgSnap.data()?.imagePublicId : undefined;
+        if (typeof publicId === 'string' && publicId) {
+          await deleteChatImageFromCloudinary(publicId, `groupChat/main/messages/${fc.messageId}`).catch(() => {});
+        }
         await deleteDoc(doc(db, 'groupChat', 'main', 'messages', fc.messageId));
         setGroupMessages((prev) => prev.filter((x) => x.id !== fc.messageId));
       } else if (fc.chatType === 'private' && fc.chatId && fc.messageId) {
+        const msgSnap = await getDoc(doc(db, 'chats', fc.chatId, 'messages', fc.messageId)).catch(() => null);
+        const publicId = msgSnap?.exists() ? msgSnap.data()?.imagePublicId : undefined;
+        if (typeof publicId === 'string' && publicId) {
+          await deleteChatImageFromCloudinary(publicId, `chats/${fc.chatId}/messages/${fc.messageId}`).catch(() => {});
+        }
         await deleteDoc(doc(db, 'chats', fc.chatId, 'messages', fc.messageId));
       }
       await updateDoc(doc(db, 'flaggedChats', fc.id), { status: 'reviewed' });
@@ -492,6 +558,11 @@ export const AdminPage: React.FC = () => {
       if (report.targetType === 'post') {
         await updateDoc(doc(db, 'posts', report.targetId), { status: 'removed', updatedAt: serverTimestamp() }).catch(() => {});
       } else if (report.targetType === 'group_message' && report.targetId) {
+        const msgSnap = await getDoc(doc(db, 'groupChat', 'main', 'messages', report.targetId)).catch(() => null);
+        const publicId = msgSnap?.exists() ? msgSnap.data()?.imagePublicId : undefined;
+        if (typeof publicId === 'string' && publicId) {
+          await deleteChatImageFromCloudinary(publicId, `groupChat/main/messages/${report.targetId}`).catch(() => {});
+        }
         await deleteDoc(doc(db, 'groupChat', 'main', 'messages', report.targetId)).catch(() => {});
         setGroupMessages((prev) => prev.filter((x) => x.id !== report.targetId));
         setStatusMsg(t('admin.messageDeleted'));
@@ -501,6 +572,11 @@ export const AdminPage: React.FC = () => {
           const targetChatId = report.targetId.slice(0, sepIdx);
           const targetMsgId = report.targetId.slice(sepIdx + 1);
           if (targetChatId && targetMsgId) {
+            const msgSnap = await getDoc(doc(db, 'chats', targetChatId, 'messages', targetMsgId)).catch(() => null);
+            const publicId = msgSnap?.exists() ? msgSnap.data()?.imagePublicId : undefined;
+            if (typeof publicId === 'string' && publicId) {
+              await deleteChatImageFromCloudinary(publicId, `chats/${targetChatId}/messages/${targetMsgId}`).catch(() => {});
+            }
             await deleteDoc(doc(db, 'chats', targetChatId, 'messages', targetMsgId)).catch(() => {});
             setStatusMsg(t('admin.messageDeleted'));
           }
@@ -730,12 +806,30 @@ export const AdminPage: React.FC = () => {
     if (!window.confirm('Clear ALL private & group chat messages?')) return;
     const groupSnap = await getDocs(query(collection(db, 'groupChat', 'main', 'messages'), limit(200)));
     const batch = writeBatch(db);
-    groupSnap.docs.forEach((d) => batch.delete(d.ref));
+    const imageCleanups: Promise<unknown>[] = [];
+    groupSnap.docs.forEach((d) => {
+      const publicId = d.data()?.imagePublicId;
+      if (typeof publicId === 'string' && publicId) {
+        imageCleanups.push(
+          deleteChatImageFromCloudinary(publicId, `groupChat/main/messages/${d.id}`).catch(() => {})
+        );
+      }
+      batch.delete(d.ref);
+    });
     const chatsSnap = await getDocs(query(collection(db, 'chats'), limit(50)));
     for (const c of chatsSnap.docs) {
       const msgs = await getDocs(query(collection(db, 'chats', c.id, 'messages'), limit(200)));
-      msgs.docs.forEach((m) => batch.delete(m.ref));
+      msgs.docs.forEach((m) => {
+        const publicId = m.data()?.imagePublicId;
+        if (typeof publicId === 'string' && publicId) {
+          imageCleanups.push(
+            deleteChatImageFromCloudinary(publicId, `chats/${c.id}/messages/${m.id}`).catch(() => {})
+          );
+        }
+        batch.delete(m.ref);
+      });
     }
+    await Promise.all(imageCleanups);
     await batch.commit();
     setGroupMessages([]);
     setStatusMsg('All chat messages cleared.');
@@ -1097,6 +1191,26 @@ export const AdminPage: React.FC = () => {
                       </td>
                       <td className="py-2.5 pr-3 font-mono-tabular">{u.strikes || 0}</td>
                       <td className="py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleGroupImagePermission(u)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-semibold ${
+                            canUserSendGroupChatImage(u, false)
+                              ? 'bg-[#ECFDF5] text-[#0B5D46] border border-[#A7F3D0] hover:bg-[#D1FAE5]'
+                              : 'border border-[#D4DCD7] text-[#5C6963] hover:bg-[#F7F8F6]'
+                          }`}
+                        >
+                          {canUserSendGroupChatImage(u, false) ? (
+                            <ImagePlus className="w-3.5 h-3.5" />
+                          ) : (
+                            <ImageOff className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {canUserSendGroupChatImage(u, false)
+                              ? t('admin.revokeGroupImage')
+                              : t('admin.allowGroupImage')}
+                          </span>
+                        </button>
                         <button
                           type="button"
                           disabled={isSelf || banSubmitting}
@@ -1718,14 +1832,41 @@ export const AdminPage: React.FC = () => {
                 {filteredGroupUsers.map((u) => {
                   const isMuted = isUserCurrentlyMutedInGroup(u);
                   const isSelf = firebaseUser?.uid === u.uid;
+                  const canSendGroupImg = canUserSendGroupChatImage(u, false);
                   return (
                     <div key={u.uid} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="min-w-0 flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-[#111916]">{u.name}</span>
                         <span className="font-mono-tabular text-[#5C6963]">#{u.numericId}</span>
+                        <span className="font-mono-tabular text-[#5C6963]">Lv{u.level || 1}</span>
+                        {canSendGroupImg && (
+                          <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#0B5D46] text-[10px] font-semibold">
+                            {t('admin.groupImageAllowedBadge')}
+                          </span>
+                        )}
                         {renderMuteBadge(u)}
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleGroupImagePermission(u)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-semibold ${
+                            canSendGroupImg
+                              ? 'bg-[#ECFDF5] text-[#0B5D46] border border-[#A7F3D0] hover:bg-[#D1FAE5]'
+                              : 'border border-[#D4DCD7] text-[#111916] hover:bg-[#F7F8F6]'
+                          }`}
+                        >
+                          {canSendGroupImg ? (
+                            <ImagePlus className="w-3.5 h-3.5" />
+                          ) : (
+                            <ImageOff className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {canSendGroupImg
+                              ? t('admin.revokeGroupImage')
+                              : t('admin.allowGroupImage')}
+                          </span>
+                        </button>
                         <button
                           type="button"
                           disabled={isSelf || muteSubmitting}
@@ -1763,6 +1904,7 @@ export const AdminPage: React.FC = () => {
               {(() => {
                 const needle = groupMsgSearch.trim().toLowerCase();
                 const filteredMessages = groupMessages.filter((m) => {
+                  if (isChatImageExpired(m)) return false;
                   if (!needle) return true;
                   return (
                     (m.senderName || '').toLowerCase().includes(needle) ||
@@ -1786,7 +1928,7 @@ export const AdminPage: React.FC = () => {
                         (m.senderNumericId ? `ID: ${m.senderNumericId}` : m.senderId);
                       return (
                         <div key={m.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                          <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="min-w-0 flex-1 space-y-1">
                             <div className="break-words">
                               <span className="font-semibold text-[#111916]">{senderLabel}</span>
                               {m.senderNumericId && (
@@ -1794,8 +1936,17 @@ export const AdminPage: React.FC = () => {
                                   #{m.senderNumericId}
                                 </span>
                               )}
-                              <span className="text-[#111916]">: {m.text}</span>
+                              <span className="text-[#111916]">
+                                : {m.text || (m.imageUrl ? '[Photo]' : '')}
+                              </span>
                             </div>
+                            {m.imageUrl && (
+                              <img
+                                src={m.imageUrl}
+                                alt={t('chat.sharedPhotoAlt')}
+                                className="h-14 w-14 rounded-lg object-cover border border-[#E4E8E5]"
+                              />
+                            )}
                             {senderUser && renderMuteBadge(senderUser)}
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -1828,7 +1979,7 @@ export const AdminPage: React.FC = () => {
                             <button
                               type="button"
                               disabled={deletingGroupMsgId === m.id}
-                              onClick={() => void handleDeleteGroupMessage(m.id)}
+                              onClick={() => void handleDeleteGroupMessage(m)}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#FEF2F2] text-[#B91C1C] font-semibold hover:bg-[#FEE2E2] min-h-[34px] disabled:opacity-50"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

@@ -185,7 +185,14 @@
     "cancelReply": "Cancel reply",
     "you": "You",
     "startChat": "Message",
-    "unread": "Unread"
+    "unread": "Unread",
+    "sendPhoto": "Send photo",
+    "sharedPhotoAlt": "Shared chat photo",
+    "imageReadyBadge": "Photo ready ({{size}} KB)",
+    "autoDeletes24h": "Auto-deletes after 24 hours",
+    "groupImageLockedHint": "Group chat image sharing requires Level 8 or Admin permission.",
+    "privateImageLockedHint": "Reach Level 8 to send images in private chat.",
+    "cloudinaryNotConfigured": "Cloudinary upload is not configured. Configure Cloudinary credentials to send images."
   },
   "profile": {
     "userId": "User ID",
@@ -345,6 +352,11 @@
     "messageDeleted": "Message deleted.",
     "userMessagesDeleted": "Deleted {{count}} message(s) by {{name}}.",
     "noMatchingMessages": "No messages match this filter.",
-    "filterMessagesPlaceholder": "Filter messages by member name, ID, or text..."
+    "filterMessagesPlaceholder": "Filter messages by member name, ID, or text...",
+    "allowGroupImage": "Allow Group Image",
+    "revokeGroupImage": "Revoke Group Image",
+    "groupImageAllowedBadge": "Group Image On",
+    "groupImageAllowedMsg": "{{name}} can now share images in group chat.",
+    "groupImageRevokedMsg": "Group chat image sharing revoked for {{name}}."
   }
 }

@@ -36,6 +36,7 @@ export interface UserProfile {
   strikes: number;
   isMutedInGroup: boolean;
   groupMutedUntil?: number;
+  canSendGroupImage?: boolean;
   lastDailyLogin?: string;
   createdAt?: Timestamp | Date | null;
   updatedAt?: Timestamp | Date | null;
@@ -137,6 +138,9 @@ export interface ChatMessage {
   senderAvatar?: string;
   senderLevel?: number;
   text: string;
+  imageUrl?: string;
+  imagePublicId?: string;
+  imageExpiresAt?: number;
   replyTo?: ChatReplyRef | null;
   deletedFor?: string[];
   isFlagged: boolean;

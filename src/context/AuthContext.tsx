@@ -32,6 +32,7 @@ import {
   DEFAULT_GAMIFICATION_SETTINGS,
 } from '../utils/moderation';
 import { cleanupInactiveUsersClient } from '../utils/inactiveCleanup';
+import { runBackgroundExpiredChatImageCleanup } from '../utils/chatImageCleanup';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import { syncPwaBrandingAssets } from '../utils/pwaBranding';
 import { toMillis } from '../components/MessageTicks';
@@ -807,6 +808,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem(cleanupKey, String(Date.now()));
     void cleanupInactiveUsersClient({ currentUid: firebaseUser.uid, maxDeletes: 20 });
   }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, isAdmin]);
+
+  // Background auto-removal of chat images older than 1 day (24h) from Cloudinary & Firestore
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified) return;
+    const key = `bm_chat_img_cleanup_${firebaseUser.uid}`;
+    const lastRun = Number(localStorage.getItem(key) || '0');
+    if (Date.now() - lastRun < 15 * 60 * 1000) return;
+    localStorage.setItem(key, String(Date.now()));
+    const chatIds = privateChatDocs.map((c) => c.id);
+    void runBackgroundExpiredChatImageCleanup(chatIds);
+  }, [authReady, firebaseUser?.uid, firebaseUser?.emailVerified, privateChatDocs]);
 
   const unreadPrivateChats = useMemo(() => {
     if (!firebaseUser) return 0;

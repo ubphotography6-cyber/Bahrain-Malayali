@@ -14,13 +14,26 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { Clock, Flag, Reply, Send, Trash2, X } from 'lucide-react';
+import { Clock, Flag, ImagePlus, Lock, Reply, Send, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { ReportModal } from '../components/ReportModal';
 import { MessageTicks, toMillis, type MessageTickStatus } from '../components/MessageTicks';
 import { SwipeableMessageBubble } from '../components/SwipeableMessageBubble';
+import { CircleLoader } from '../components/CircleLoader';
+import { compressImageUnder90KB } from '../utils/imageCompression';
+import {
+  checkCloudinaryAvailability,
+  deleteChatImageFromCloudinary,
+  uploadChatImage,
+} from '../utils/cloudinary';
+import {
+  CHAT_IMAGE_TTL_MS,
+  canUserSendGroupChatImage,
+  cleanupExpiredChatImageMessages,
+  isChatImageExpired,
+} from '../utils/chatImageCleanup';
 import {
   checkClientRateLimit,
   evaluateChatNumberAndLink,
@@ -58,21 +71,49 @@ export const GroupChatPage: React.FC = () => {
   const [actionMenuMsgId, setActionMenuMsgId] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<ChatReplyRef | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [pendingImage, setPendingImage] = useState<{
+    file: File;
+    previewUrl: string;
+    sizeKB: number;
+  } | null>(null);
+  const [compressingImage, setCompressingImage] = useState(false);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const isMutedNow = isUserCurrentlyMutedInGroup(profile, nowMs);
   const isLifetimeMuted = isLifetimeGroupMute(profile);
+  const canSendImage = canUserSendGroupChatImage(profile, isAdmin);
+  const hasAnyImageMsg = messages.some((m) => Boolean(m.imageUrl || m.imagePublicId));
 
   useEffect(() => {
-    if (!profile?.isMutedInGroup) return;
+    if (!profile?.isMutedInGroup && !hasAnyImageMsg) return;
     setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    const id = window.setInterval(() => setNowMs(Date.now()), profile?.isMutedInGroup ? 15_000 : 60_000);
     return () => window.clearInterval(id);
-  }, [profile?.isMutedInGroup, profile?.groupMutedUntil]);
+  }, [profile?.isMutedInGroup, profile?.groupMutedUntil, hasAnyImageMsg]);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const lastGroupReceiptAckRef = useRef<string>('');
+
+  useEffect(() => {
+    return () => {
+      if (pendingImage) {
+        URL.revokeObjectURL(pendingImage.previewUrl);
+      }
+    };
+  }, [pendingImage]);
+
+  useEffect(() => {
+    if (!firebaseUser || messages.length === 0) return;
+    const expired = messages
+      .filter((m) => isChatImageExpired(m, nowMs))
+      .map((m) => ({ msg: m, messagePath: `groupChat/main/messages/${m.id}` }));
+    if (expired.length > 0) {
+      void cleanupExpiredChatImageMessages(expired);
+    }
+  }, [firebaseUser, messages, nowMs]);
 
   const startReplyTo = (msg: ChatMessage) => {
     if (isMutedNow) return;
@@ -84,7 +125,7 @@ export const GroupChatPage: React.FC = () => {
       messageId: msg.id,
       senderId: msg.senderId,
       senderName: senderLabel.slice(0, 80),
-      text: msg.text.slice(0, 300),
+      text: (msg.text || (msg.imageUrl ? '[Photo]' : '')).slice(0, 300),
     });
     setActionMenuMsgId(null);
     setTimeout(() => inputRef.current?.focus(), 40);
@@ -201,9 +242,47 @@ export const GroupChatPage: React.FC = () => {
     ).catch(() => {});
   }, [firebaseUser, profile, messages]);
 
+  const handleSelectImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!canSendImage) {
+      setErrorMsg(t('chat.groupImageLockedHint'));
+      return;
+    }
+
+    setErrorMsg(null);
+    setCompressingImage(true);
+    try {
+      const compressed = await compressImageUnder90KB(file, {
+        maxDimension: 1080,
+        maxBytes: 90 * 1024,
+      });
+      setPendingImage((prev) => {
+        if (prev) URL.revokeObjectURL(prev.previewUrl);
+        return {
+          file: compressed.file,
+          previewUrl: compressed.previewUrl,
+          sizeKB: compressed.sizeKB,
+        };
+      });
+    } catch {
+      setErrorMsg(t('common.errorGeneric'));
+    } finally {
+      setCompressingImage(false);
+    }
+  };
+
+  const clearPendingImage = () => {
+    setPendingImage((prev) => {
+      if (prev) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+  };
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser || !profile || !text.trim()) return;
+    if (!firebaseUser || !profile || (!text.trim() && !pendingImage)) return;
     setErrorMsg(null);
 
     if (isUserCurrentlyMutedInGroup(profile)) {
@@ -211,9 +290,14 @@ export const GroupChatPage: React.FC = () => {
       return;
     }
 
+    if (pendingImage && !canSendImage) {
+      setErrorMsg(t('chat.groupImageLockedHint'));
+      return;
+    }
+
     const trimmed = text.trim();
 
-    if (!isAdmin && evaluateChatNumberAndLink(trimmed).blocked) {
+    if (trimmed && !isAdmin && evaluateChatNumberAndLink(trimmed).blocked) {
       setErrorMsg(t('chat.numberOrLinkAdminOnly'));
       return;
     }
@@ -223,7 +307,9 @@ export const GroupChatPage: React.FC = () => {
       return;
     }
 
-    const mod = evaluateTextModeration(trimmed, keywords);
+    const mod = trimmed
+      ? evaluateTextModeration(trimmed, keywords)
+      : { flagged: false, hasSexualContent: false, severity: 'none' as const, matchedPhrases: [] as string[] };
 
     if (mod.hasSexualContent) {
       setErrorMsg(t('createPost.moderationBlocked'));
@@ -246,6 +332,28 @@ export const GroupChatPage: React.FC = () => {
 
     setSending(true);
     try {
+      let imagePayload:
+        | { imageUrl: string; imagePublicId: string; imageExpiresAt: number }
+        | undefined;
+      if (pendingImage) {
+        const cloudinaryReady = await checkCloudinaryAvailability();
+        if (!cloudinaryReady) {
+          setErrorMsg(t('chat.cloudinaryNotConfigured'));
+          setSending(false);
+          return;
+        }
+        const uploaded = await uploadChatImage({
+          file: pendingImage.file,
+          uid: firebaseUser.uid,
+          chatMode: 'group',
+        });
+        imagePayload = {
+          imageUrl: uploaded.secure_url,
+          imagePublicId: uploaded.public_id,
+          imageExpiresAt: Date.now() + CHAT_IMAGE_TTL_MS,
+        };
+      }
+
       const msgRef = await addDoc(collection(db, 'groupChat', 'main', 'messages'), {
         senderId: firebaseUser.uid,
         senderName: profile.name,
@@ -253,6 +361,7 @@ export const GroupChatPage: React.FC = () => {
         senderAvatar: profile.avatarUrl || '',
         senderLevel: profile.level || 1,
         text: trimmed,
+        ...(imagePayload || {}),
         ...(replyingTo ? { replyTo: replyingTo } : {}),
         isFlagged: mod.flagged,
         createdAt: serverTimestamp(),
@@ -266,7 +375,7 @@ export const GroupChatPage: React.FC = () => {
           chatType: 'group',
           chatId: 'main',
           messageId: msgRef.id,
-          messageText: trimmed,
+          messageText: trimmed || '[Photo]',
           matchedKeywords: mod.matchedPhrases.slice(0, 10),
           status: 'open',
           createdAt: serverTimestamp(),
@@ -286,20 +395,30 @@ export const GroupChatPage: React.FC = () => {
       }
 
       setText('');
+      clearPendingImage();
       setReplyingTo(null);
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, 'groupChat/main/messages');
+      if (error instanceof Error && error.message === 'CHAT_IMAGE_PERMISSION_DENIED') {
+        setErrorMsg(t('chat.groupImageLockedHint'));
+      } else if (error instanceof Error && error.message === 'CLOUDINARY_NOT_CONFIGURED') {
+        setErrorMsg(t('chat.cloudinaryNotConfigured'));
+      } else {
+        handleFirestoreError(error, OperationType.CREATE, 'groupChat/main/messages');
+      }
     } finally {
       setSending(false);
     }
   };
 
-  const handleDeleteMessage = async (msgId: string) => {
+  const handleDeleteMessage = async (msg: ChatMessage) => {
     setActionMenuMsgId(null);
     try {
-      await deleteDoc(doc(db, 'groupChat', 'main', 'messages', msgId));
+      if (msg.imagePublicId) {
+        await deleteChatImageFromCloudinary(msg.imagePublicId, `groupChat/main/messages/${msg.id}`).catch(() => {});
+      }
+      await deleteDoc(doc(db, 'groupChat', 'main', 'messages', msg.id));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `groupChat/main/messages/${msgId}`);
+      handleFirestoreError(error, OperationType.DELETE, `groupChat/main/messages/${msg.id}`);
     }
   };
 
@@ -325,6 +444,7 @@ export const GroupChatPage: React.FC = () => {
               const mMs = toMillis(m.createdAt);
               if (mMs > 0 && mMs < userJoinedAtMs) return false;
             }
+            if (isChatImageExpired(m, nowMs)) return false;
             return true;
           })
           .map((msg) => {
@@ -413,10 +533,34 @@ export const GroupChatPage: React.FC = () => {
                     </button>
                   )}
 
+                  {msg.imageUrl && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPreviewImageUrl(msg.imageUrl!);
+                      }}
+                      className="block mb-1.5 overflow-hidden rounded-xl border border-black/10 bg-black/5"
+                    >
+                      <img
+                        src={msg.imageUrl}
+                        alt={t('chat.sharedPhotoAlt')}
+                        loading="lazy"
+                        className="max-h-60 w-auto max-w-full object-cover rounded-xl"
+                      />
+                    </button>
+                  )}
+
                   <div className="flex flex-wrap items-end gap-x-2 gap-y-0.5">
-                    <p className="min-w-0 max-w-full whitespace-pre-wrap break-words leading-snug">
-                      {msg.text}
-                    </p>
+                    {msg.text ? (
+                      <p className="min-w-0 max-w-full whitespace-pre-wrap break-words leading-snug">
+                        {msg.text}
+                      </p>
+                    ) : (
+                      <span className={`text-[10px] ${isMine ? 'text-white/70' : 'text-[#7A8680]'}`}>
+                        {t('chat.autoDeletes24h')}
+                      </span>
+                    )}
                     <div
                       className={`ml-auto flex items-center gap-1 text-[10px] leading-none shrink-0 pb-0.5 ${
                         isMine ? 'text-white/75' : 'text-[#7A8680]'
@@ -443,7 +587,7 @@ export const GroupChatPage: React.FC = () => {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            void handleDeleteMessage(msg.id);
+                            void handleDeleteMessage(msg);
                           }}
                           aria-label={t('admin.deleteMessage')}
                           title={t('admin.deleteMessage')}
@@ -479,7 +623,7 @@ export const GroupChatPage: React.FC = () => {
                     {canDelete && (
                       <button
                         type="button"
-                        onClick={() => handleDeleteMessage(msg.id)}
+                        onClick={() => void handleDeleteMessage(msg)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF2F2] text-[#B91C1C] text-xs font-semibold hover:bg-[#FEE2E2] min-h-[34px]"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -532,7 +676,70 @@ export const GroupChatPage: React.FC = () => {
                 </button>
               </div>
             )}
+            {pendingImage && (
+              <div className="mb-2 flex items-center justify-between gap-2.5 rounded-xl bg-[#F7F8F6] border border-[#E4E8E5] px-2.5 py-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={pendingImage.previewUrl}
+                    alt="Preview"
+                    className="w-11 h-11 rounded-lg object-cover border border-[#D4DCD7] shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#111916] truncate">
+                      {t('chat.imageReadyBadge', { size: pendingImage.sizeKB })}
+                    </p>
+                    <p className="text-[11px] text-[#5C6963] truncate">
+                      {t('chat.autoDeletes24h')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearPendingImage}
+                  aria-label={t('common.cancel')}
+                  className="p-1.5 rounded-lg text-[#5C6963] hover:bg-[#E4E8E5]/60 shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
             <form onSubmit={handleSend} className="flex gap-2">
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleSelectImage}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={sending || compressingImage}
+                onClick={() => {
+                  if (!canSendImage) {
+                    setErrorMsg(t('chat.groupImageLockedHint'));
+                    return;
+                  }
+                  imageInputRef.current?.click();
+                }}
+                title={canSendImage ? t('chat.sendPhoto') : t('chat.groupImageLockedHint')}
+                aria-label={t('chat.sendPhoto')}
+                className={`relative px-3 rounded-xl border flex items-center justify-center min-h-[44px] min-w-[44px] shrink-0 ${
+                  canSendImage
+                    ? 'border-[#D4DCD7] text-[#0B5D46] hover:bg-[#F7F8F6]'
+                    : 'border-[#E4E8E5] text-[#9CA3AF] bg-[#F7F8F6]'
+                }`}
+              >
+                {compressingImage ? (
+                  <CircleLoader size="xs" />
+                ) : (
+                  <>
+                    <ImagePlus className="w-4 h-4" />
+                    {!canSendImage && (
+                      <Lock className="w-2.5 h-2.5 absolute bottom-1 right-1 text-[#9CA3AF]" />
+                    )}
+                  </>
+                )}
+              </button>
               <input
                 ref={inputRef}
                 type="text"
@@ -547,15 +754,37 @@ export const GroupChatPage: React.FC = () => {
               />
               <button
                 type="submit"
-                disabled={sending || !text.trim()}
+                disabled={sending || compressingImage || (!text.trim() && !pendingImage)}
                 className="px-4 rounded-xl bg-[#0B5D46] text-white flex items-center justify-center disabled:opacity-50 min-h-[44px] min-w-[44px] shrink-0"
               >
-                <Send className="w-4 h-4" />
+                {sending ? <CircleLoader size="xs" tone="light" /> : <Send className="w-4 h-4" />}
               </button>
             </form>
           </>
         )}
       </div>
+
+      {previewImageUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setPreviewImageUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewImageUrl(null)}
+            aria-label={t('common.close')}
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/15 text-white hover:bg-white/25"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={previewImageUrl}
+            alt={t('chat.sharedPhotoAlt')}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[85vh] max-w-full rounded-xl object-contain"
+          />
+        </div>
+      )}
 
       <ReportModal
         isOpen={!!reportMsg}

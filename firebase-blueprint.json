@@ -32,6 +32,7 @@
         "strikes": { "type": "number" },
         "isMutedInGroup": { "type": "boolean" },
         "groupMutedUntil": { "type": "number" },
+        "canSendGroupImage": { "type": "boolean" },
         "lastDailyLogin": { "type": "string", "maxLength": 20 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -180,7 +181,10 @@
       "properties": {
         "senderId": { "type": "string", "maxLength": 128 },
         "senderName": { "type": "string", "maxLength": 80 },
-        "text": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "text": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "imagePublicId": { "type": "string", "maxLength": 200 },
+        "imageExpiresAt": { "type": "number" },
         "replyTo": { "type": "object" },
         "deletedFor": { "type": "array" },
         "isFlagged": { "type": "boolean" },

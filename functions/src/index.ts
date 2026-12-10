@@ -275,13 +275,69 @@ export const dailyCleanupOldPosts = onSchedule('every 24 hours', async () => {
   await runPostCleanup();
 });
 
-// 6. Weekly Scheduled Cleanup: Clear ALL private & group chat messages every 7 days
+// 6. Hourly Scheduled Cleanup: Delete chat images older than 24 hours from Cloudinary & chat
+async function runExpiredChatImagesCleanup(): Promise<number> {
+  const nowMs = Date.now();
+  const cutoffTs = admin.firestore.Timestamp.fromMillis(nowMs - 24 * 60 * 60 * 1000);
+  let cleanedCount = 0;
+
+  const destroyAndDelete = async (docSnap: admin.firestore.QueryDocumentSnapshot) => {
+    const data = docSnap.data();
+    const publicId = typeof data.imagePublicId === 'string' ? data.imagePublicId : '';
+    const expiresAt = typeof data.imageExpiresAt === 'number' ? data.imageExpiresAt : 0;
+    const createdMs = data.createdAt?.toMillis?.() ?? 0;
+    const isExpired =
+      (expiresAt > 0 && nowMs >= expiresAt) ||
+      (createdMs > 0 && createdMs <= cutoffTs.toMillis());
+    if (!publicId || !isExpired) return;
+    await cloudinary.uploader.destroy(publicId, { invalidate: true }).catch(() => {});
+    await docSnap.ref.delete().catch(() => {});
+    cleanedCount++;
+  };
+
+  const groupExpired = await db
+    .collection('groupChat')
+    .doc('main')
+    .collection('messages')
+    .where('imageExpiresAt', '<=', nowMs)
+    .limit(200)
+    .get();
+  for (const docSnap of groupExpired.docs) {
+    await destroyAndDelete(docSnap);
+  }
+
+  const chatsSnap = await db.collection('chats').limit(200).get();
+  for (const chatDoc of chatsSnap.docs) {
+    const expiredMsgs = await chatDoc.ref
+      .collection('messages')
+      .where('imageExpiresAt', '<=', nowMs)
+      .limit(100)
+      .get();
+    for (const msgDoc of expiredMsgs.docs) {
+      await destroyAndDelete(msgDoc);
+    }
+  }
+
+  return cleanedCount;
+}
+
+export const hourlyCleanupExpiredChatImages = onSchedule('every 1 hours', async () => {
+  await runExpiredChatImagesCleanup();
+});
+
+// 7. Weekly Scheduled Cleanup: Clear ALL private & group chat messages every 7 days
 async function runChatCleanup(): Promise<void> {
   // Delete group chat messages in batches
   const groupMsgs = await db.collection('groupChat').doc('main').collection('messages').limit(500).get();
   if (!groupMsgs.empty) {
     const batch = db.batch();
-    groupMsgs.docs.forEach((d) => batch.delete(d.ref));
+    for (const d of groupMsgs.docs) {
+      const publicId = d.data()?.imagePublicId;
+      if (typeof publicId === 'string' && publicId) {
+        await cloudinary.uploader.destroy(publicId, { invalidate: true }).catch(() => {});
+      }
+      batch.delete(d.ref);
+    }
     await batch.commit();
   }
 
@@ -291,7 +347,13 @@ async function runChatCleanup(): Promise<void> {
     const msgs = await chatDoc.ref.collection('messages').limit(500).get();
     if (!msgs.empty) {
       const batch = db.batch();
-      msgs.docs.forEach((m) => batch.delete(m.ref));
+      for (const m of msgs.docs) {
+        const publicId = m.data()?.imagePublicId;
+        if (typeof publicId === 'string' && publicId) {
+          await cloudinary.uploader.destroy(publicId, { invalidate: true }).catch(() => {});
+        }
+        batch.delete(m.ref);
+      }
       batch.update(chatDoc.ref, { lastMessage: '', unreadCounts: {} });
       await batch.commit();
     }
